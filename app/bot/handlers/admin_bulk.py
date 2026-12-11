@@ -56,83 +56,97 @@ async def admin_bulk_upload(callback: types.CallbackQuery, state: FSMContext):
     )
 
 
-@router.message(BulkStates.waiting_csv, F.document.mime_type == "text/csv")
+_USERNAME_COLUMNS = ("username", "tg_username", "telegram")
+
+
+class CsvParseError(ValueError):
+    pass
+
+
+def _decode_csv(raw: bytes) -> str:
+    # Excel often saves CSV in the Windows Cyrillic code page instead of UTF-8.
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("cp1251")
+
+
+def _read_rows(text: str) -> list[list[str]]:
+    # Excel in Russian locales separates columns with ";".
+    try:
+        dialect: type[csv.Dialect] | csv.Dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t")
+    except csv.Error:
+        dialect = csv.excel
+    rows = csv.reader(io.StringIO(text), dialect)
+    return [row for row in rows if any(cell.strip() for cell in row)]
+
+
+def parse_member_usernames(raw: bytes) -> set[str]:
+    """Return canonical usernames from a members CSV, or raise CsvParseError."""
+    rows = _read_rows(_decode_csv(raw))
+    if not rows:
+        raise CsvParseError("CSV file is empty or invalid.")
+
+    header = next(
+        (
+            (row_idx, normalized.index(key))
+            for row_idx, row in enumerate(rows[:10])
+            for normalized in [[cell.lstrip("\ufeff").strip().lower() for cell in row]]
+            for key in _USERNAME_COLUMNS
+            if key in normalized
+        ),
+        None,
+    )
+    if header is None:
+        raise CsvParseError(
+            "Could not detect username column.\nExpected a header named username, tg_username or telegram."
+        )
+
+    header_idx, username_col = header
+    usernames = {
+        username
+        for row in rows[header_idx + 1 :]
+        if len(row) > username_col and (username := canon_username(row[username_col]))
+    }
+    if not usernames:
+        raise CsvParseError("CSV contains no usernames.")
+    return usernames
+
+
+def _is_csv_document(document: types.Document) -> bool:
+    name = (document.file_name or "").lower()
+    return name.endswith(".csv") or document.mime_type == "text/csv"
+
+
+@router.message(BulkStates.waiting_csv, F.document)
 async def handle_bulk_csv(message: types.Message, state: FSMContext):
     if not await check_admin_and_reply(message):
         await state.clear()
         return
 
+    if not _is_csv_document(message.document):
+        return await message.answer(
+            "Please send a .csv file (in Google Sheets: File → Download → CSV).",
+            reply_markup=admin_back_kb("admin_bulk"),
+        )
+
     try:
         file = await message.bot.get_file(message.document.file_id)
         content = await message.bot.download_file(file.file_path)
-        csv_text = content.read().decode("utf-8")
+        raw = content.read()
     except Exception:
+        log.exception("Failed to download bulk CSV")
         await state.clear()
         return await message.answer(
             "Failed to download CSV file.",
             reply_markup=_bulk_next_kb(),
         )
 
-    reader = csv.reader(io.StringIO(csv_text))
-    rows = list(reader)
-    if len(rows) < 2:
+    try:
+        allowed_usernames = parse_member_usernames(raw)
+    except CsvParseError as exc:
         await state.clear()
-        return await message.answer(
-            "CSV file is empty or invalid.",
-            reply_markup=_bulk_next_kb(),
-        )
-
-    def _norm_cell(cell: str) -> str:
-        return cell.lstrip("\ufeff").strip().lower()
-
-    def _is_blank_row(row: list[str]) -> bool:
-        return all(not cell.strip() for cell in row)
-
-    nonblank_rows = [row for row in rows if not _is_blank_row(row)]
-    if not nonblank_rows:
-        await state.clear()
-        return await message.answer(
-            "CSV file is empty or invalid.",
-            reply_markup=_bulk_next_kb(),
-        )
-
-    header_idx = 0
-    for idx, row in enumerate(nonblank_rows[:10]):
-        normalized = [_norm_cell(cell) for cell in row]
-        if any(key in normalized for key in ("username", "tg_username", "telegram")):
-            header_idx = idx
-            break
-
-    header = nonblank_rows[header_idx]
-    data_rows = nonblank_rows[header_idx + 1 :]
-    normalized = [_norm_cell(cell) for cell in header]
-
-    username_col = None
-    for key in ("username", "tg_username", "telegram"):
-        if key in normalized:
-            username_col = normalized.index(key)
-            break
-    if username_col is None:
-        await state.clear()
-        return await message.answer(
-            "Could not detect username column.",
-            reply_markup=_bulk_next_kb(),
-        )
-
-    allowed_usernames = set()
-    for row in data_rows:
-        if len(row) <= username_col:
-            continue
-        username = canon_username(row[username_col].strip())
-        if username:
-            allowed_usernames.add(username)
-
-    if not allowed_usernames:
-        await state.clear()
-        return await message.answer(
-            "CSV contains no usernames.",
-            reply_markup=_bulk_next_kb(),
-        )
+        return await message.answer(str(exc), reply_markup=_bulk_next_kb())
 
     async with AsyncSessionLocal() as db:
         sync_result = await sync_allowed_members_from_usernames(db, allowed_usernames)
