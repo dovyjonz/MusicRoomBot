@@ -380,14 +380,16 @@ class BookingServiceAsyncTests(IsolatedAsyncioTestCase):
         self.assertEqual(db.executed, [])
         db.commit.assert_not_awaited()
 
-    async def test_weekly_reset_only_deletes_bookings_before_bookable_week(self) -> None:
+    async def test_weekly_reset_keeps_todays_bookings(self) -> None:
+        # Sunday 22:00 reset must not delete the 22:00 booking that is just starting.
         db = _FakeDb([(1,), (2,)], None)
 
         with patch(
-            "app.services.booking_service.get_current_week_dates",
-            return_value=[date(2026, 3, 30)],
+            "app.services.booking_service.today_tz",
+            return_value=date(2026, 3, 29),
         ):
             await weekly_reset(db)
 
-        self.assertIn("bookings.date < :date_1", str(db.executed[0]))
+        select_sql = str(db.executed[0].compile(compile_kwargs={"literal_binds": True}))
+        self.assertIn("bookings.date < '2026-03-29'", select_sql)
         db.commit.assert_awaited_once()

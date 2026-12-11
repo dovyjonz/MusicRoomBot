@@ -1,5 +1,7 @@
+from datetime import UTC, datetime
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
+from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
@@ -55,6 +57,26 @@ class SchedulerServiceTests(IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(job_ids), len(set(job_ids)))
         self.assertEqual(start.call_count, 1)
+
+    async def test_daily_and_weekly_jobs_fire_in_bot_timezone(self) -> None:
+        # Server clocks run on UTC; the jobs must still follow Asia/Almaty.
+        test_scheduler = AsyncIOScheduler(timezone=scheduler_service.scheduler.timezone)
+        with (
+            patch.object(scheduler_service, "scheduler", test_scheduler),
+            patch.object(test_scheduler, "start"),
+            patch("apscheduler.triggers.cron.get_localzone", return_value=UTC),
+        ):
+            scheduler_service.setup_scheduler(bot=object())
+
+        almaty = ZoneInfo("Asia/Almaty")
+        friday_noon_utc = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
+
+        def next_fire(job_id: str) -> datetime:
+            trigger = test_scheduler.get_job(job_id).trigger
+            return trigger.get_next_fire_time(None, friday_noon_utc).astimezone(almaty)
+
+        self.assertEqual(next_fire("weekly_reset"), datetime(2026, 12, 13, 22, 0, tzinfo=almaty))
+        self.assertEqual(next_fire("expired_bans"), datetime(2026, 12, 12, 0, 0, tzinfo=almaty))
 
     async def test_reminder_job_runs_when_advisory_lock_acquired(self) -> None:
         session = AsyncMock()
