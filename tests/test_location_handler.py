@@ -100,6 +100,60 @@ class LocationHandlerTests(IsolatedAsyncioTestCase):
         mark_attendance.assert_not_awaited()
         self.assertIn("Check-in closed", message.answer.await_args.args[0])
 
+    async def _send_admin_location(self, booking):
+        message = SimpleNamespace(
+            location=SimpleNamespace(latitude=0.0, longitude=0.0),
+            from_user=SimpleNamespace(id=10),
+            answer=AsyncMock(),
+        )
+        user = SimpleNamespace(id=20)
+        session = AsyncMock()
+        session.execute.return_value = Mock(scalar_one_or_none=Mock(return_value=user))
+        session_cm = AsyncMock()
+        session_cm.__aenter__.return_value = session
+        session_cm.__aexit__.return_value = False
+
+        with (
+            patch("app.bot.handlers.location.AsyncSessionLocal", return_value=session_cm),
+            patch("app.bot.handlers.location.is_admin", new=AsyncMock(return_value=True)),
+            patch(
+                "app.bot.handlers.location.get_geo_config",
+                new=AsyncMock(return_value=GeoConfig(0.0, 0.0, 50.0)),
+            ),
+            patch("app.bot.handlers.location.get_runtime_config", new=AsyncMock(return_value="60")),
+            patch("app.bot.handlers.location.get_current_booking", new=AsyncMock(return_value=booking)),
+            patch(
+                "app.bot.handlers.location.get_main_menu_kb",
+                new=AsyncMock(return_value=SimpleNamespace(keyboard=[])),
+            ),
+            patch("app.bot.handlers.location.mark_attendance_chain_verified", new=AsyncMock()) as mark_attendance,
+        ):
+            await handle_location(message)
+
+        return message.answer.await_args.args[0], mark_attendance
+
+    async def test_admin_with_current_booking_checks_in(self) -> None:
+        now = now_tz()
+        booking = SimpleNamespace(
+            id=30,
+            user_id=20,
+            date=now.date(),
+            hour=now.hour,
+            absence_reported=False,
+            attendance_verified=False,
+        )
+
+        reply, mark_attendance = await self._send_admin_location(booking)
+
+        mark_attendance.assert_awaited_once()
+        self.assertIn("✅ *Check-in confirmed*", reply)
+
+    async def test_admin_without_booking_gets_distance_check(self) -> None:
+        reply, mark_attendance = await self._send_admin_location(None)
+
+        mark_attendance.assert_not_awaited()
+        self.assertIn("Admin distance check", reply)
+
     async def test_permission_error_restores_main_menu(self) -> None:
         message = SimpleNamespace(
             from_user=SimpleNamespace(id=10),
