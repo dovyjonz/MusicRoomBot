@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import Literal
@@ -58,6 +59,7 @@ class BulkMemberSyncResult:
     updated_revoked: int
     revoked_admins_skipped: int
     revoked_users: list[RevokedBulkUser]
+    names_updated: int = 0
 
 
 @dataclass(frozen=True)
@@ -193,25 +195,35 @@ async def unban_user(db: AsyncSession, username: str) -> User | None:
     return user
 
 
-async def sync_allowed_members_from_usernames(
+async def sync_members_from_csv(
     db: AsyncSession,
-    allowed_usernames: set[str],
+    members: Mapping[str, str | None],
 ) -> BulkMemberSyncResult:
+    """
+    Revoke users missing from the members CSV and set each listed user's
+    display name from it. `members` maps canonical usernames to names.
+    """
     admin_ids = set((await db.execute(select(Admin.tg_user_id))).scalars().all())
     existing_users = (await db.execute(select(User))).scalars().all()
     updated_revoked = 0
     revoked_admins_skipped = 0
     revoked_users: list[RevokedBulkUser] = []
+    names_updated = 0
 
     for user in existing_users:
         canon = user.tg_username.lstrip("@").lower() if user.tg_username else None
         if not canon:
             continue
+        name = members.get(canon)
+        if name and user.full_name != name:
+            user.full_name = name
+            names_updated += 1
+            db.add(user)
         if user.tg_user_id and user.tg_user_id in admin_ids:
-            if canon not in allowed_usernames:
+            if canon not in members:
                 revoked_admins_skipped += 1
             continue
-        if canon not in allowed_usernames:
+        if canon not in members:
             if user.allowed:
                 updated_revoked += 1
                 revoked_users.append(
@@ -228,6 +240,7 @@ async def sync_allowed_members_from_usernames(
         updated_revoked=updated_revoked,
         revoked_admins_skipped=revoked_admins_skipped,
         revoked_users=revoked_users,
+        names_updated=names_updated,
     )
 
 

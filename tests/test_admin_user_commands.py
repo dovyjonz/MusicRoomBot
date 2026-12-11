@@ -10,7 +10,7 @@ from app.services.admin_user_commands import (
     allow_user,
     delete_user_by_username,
     revoke_user_access,
-    sync_allowed_members_from_usernames,
+    sync_members_from_csv,
     unban_user,
 )
 
@@ -127,7 +127,7 @@ class AdminUserCommandsTests(IsolatedAsyncioTestCase):
             commit=AsyncMock(),
         )
 
-        result = await sync_allowed_members_from_usernames(db, {"kept"})
+        result = await sync_members_from_csv(db, {"kept": None})
 
         self.assertEqual(result.updated_revoked, 1)
         self.assertEqual(result.revoked_admins_skipped, 1)
@@ -136,6 +136,36 @@ class AdminUserCommandsTests(IsolatedAsyncioTestCase):
         self.assertTrue(admin.allowed)
         self.assertEqual(result.revoked_users[0].tg_user_id, 2)
         db.commit.assert_awaited_once()
+
+    async def test_bulk_sync_sets_display_names_from_csv(self) -> None:
+        renamed = User(tg_user_id=2, tg_username="Renamed", full_name="Telegram Name", allowed=True)
+        unchanged = User(tg_user_id=3, tg_username="same", full_name="Same Name", allowed=True)
+        no_name = User(tg_user_id=4, tg_username="blank", full_name="Kept Name", allowed=True)
+        removed = User(tg_user_id=5, tg_username="gone", full_name="Gone Name", allowed=True)
+        users = SimpleNamespace(all=lambda: [renamed, unchanged, no_name, removed])
+        db = SimpleNamespace(
+            execute=AsyncMock(
+                side_effect=[
+                    SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [])),
+                    SimpleNamespace(scalars=lambda: users),
+                ]
+            ),
+            add=Mock(),
+            commit=AsyncMock(),
+        )
+
+        result = await sync_members_from_csv(
+            db,
+            {"renamed": "Alias", "same": "Same Name", "blank": None},
+        )
+
+        self.assertEqual(result.names_updated, 1)
+        self.assertEqual(renamed.full_name, "Alias")
+        self.assertEqual(unchanged.full_name, "Same Name")
+        self.assertEqual(no_name.full_name, "Kept Name")
+        self.assertEqual(removed.full_name, "Gone Name")
+        self.assertFalse(removed.allowed)
+        self.assertEqual(result.updated_revoked, 1)
 
     async def test_delete_user_removes_swap_offers_bookings_and_user(self) -> None:
         user = User(id=7, tg_username="jane")

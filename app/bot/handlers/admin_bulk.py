@@ -17,7 +17,7 @@ from app.bot.keyboards.admin_inline_kb import admin_back_kb, admin_next_actions_
 from app.bot.ui import edit_or_answer, safe_answer_callback
 from app.core.database import AsyncSessionLocal
 from app.services.admin_service import is_admin
-from app.services.admin_user_commands import sync_allowed_members_from_usernames
+from app.services.admin_user_commands import sync_members_from_csv
 from app.services.config_runtime import get_runtime_config
 
 router = Router()
@@ -57,6 +57,7 @@ async def admin_bulk_upload(callback: types.CallbackQuery, state: FSMContext):
 
 
 _USERNAME_COLUMNS = ("username", "tg_username", "telegram")
+_NAME_COLUMNS = ("full_name", "full name", "name", "фио")
 
 
 class CsvParseError(ValueError):
@@ -81,36 +82,48 @@ def _read_rows(text: str) -> list[list[str]]:
     return [row for row in rows if any(cell.strip() for cell in row)]
 
 
-def parse_member_usernames(raw: bytes) -> set[str]:
-    """Return canonical usernames from a members CSV, or raise CsvParseError."""
+def _find_column(header: list[str], keys: tuple[str, ...]) -> int | None:
+    return next((header.index(key) for key in keys if key in header), None)
+
+
+def _cell(row: list[str], col: int | None) -> str:
+    return row[col].strip() if col is not None and col < len(row) else ""
+
+
+def _find_header(rows: list[list[str]]) -> tuple[int, int, int | None] | None:
+    """Return (header row, username column, name column) within the first 10 rows."""
+    for row_idx, row in enumerate(rows[:10]):
+        header = [cell.lstrip("﻿").strip().lower() for cell in row]
+        username_col = _find_column(header, _USERNAME_COLUMNS)
+        if username_col is not None:
+            return row_idx, username_col, _find_column(header, _NAME_COLUMNS)
+    return None
+
+
+def parse_members_csv(raw: bytes) -> dict[str, str | None]:
+    """
+    Map canonical usernames to the display name from the CSV (None when the
+    file has no name or the cell is blank). Raises CsvParseError.
+    """
     rows = _read_rows(_decode_csv(raw))
     if not rows:
         raise CsvParseError("CSV file is empty or invalid.")
 
-    header = next(
-        (
-            (row_idx, normalized.index(key))
-            for row_idx, row in enumerate(rows[:10])
-            for normalized in [[cell.lstrip("\ufeff").strip().lower() for cell in row]]
-            for key in _USERNAME_COLUMNS
-            if key in normalized
-        ),
-        None,
-    )
-    if header is None:
+    found = _find_header(rows)
+    if found is None:
         raise CsvParseError(
             "Could not detect username column.\nExpected a header named username, tg_username or telegram."
         )
 
-    header_idx, username_col = header
-    usernames = {
-        username
-        for row in rows[header_idx + 1 :]
-        if len(row) > username_col and (username := canon_username(row[username_col]))
-    }
-    if not usernames:
+    header_idx, username_col, name_col = found
+    members: dict[str, str | None] = {}
+    for row in rows[header_idx + 1 :]:
+        username = canon_username(_cell(row, username_col))
+        if username:
+            members[username] = _cell(row, name_col) or None
+    if not members:
         raise CsvParseError("CSV contains no usernames.")
-    return usernames
+    return members
 
 
 def _is_csv_document(document: types.Document) -> bool:
@@ -143,13 +156,13 @@ async def handle_bulk_csv(message: types.Message, state: FSMContext):
         )
 
     try:
-        allowed_usernames = parse_member_usernames(raw)
+        members = parse_members_csv(raw)
     except CsvParseError as exc:
         await state.clear()
         return await message.answer(str(exc), reply_markup=_bulk_next_kb())
 
     async with AsyncSessionLocal() as db:
-        sync_result = await sync_allowed_members_from_usernames(db, allowed_usernames)
+        sync_result = await sync_members_from_csv(db, members)
 
     kicked = 0
     notified = 0
@@ -195,6 +208,7 @@ async def handle_bulk_csv(message: types.Message, state: FSMContext):
     await state.clear()
     await message.answer(
         "✅ Bulk update complete.\n\n"
+        f"Names updated: {sync_result.names_updated}\n"
         f"Revoked: {sync_result.updated_revoked}"
         + (
             f" (admins skipped: {sync_result.revoked_admins_skipped})"

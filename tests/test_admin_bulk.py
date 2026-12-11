@@ -4,40 +4,45 @@ from unittest import TestCase
 from app.bot.handlers.admin_bulk import (
     CsvParseError,
     _is_csv_document,
-    parse_member_usernames,
+    parse_members_csv,
 )
 
 
-class ParseMemberUsernamesTests(TestCase):
+class ParseMembersCsvTests(TestCase):
     def test_google_sheets_export(self) -> None:
         raw = b"full_name,username\nAlice A,@Alice\nBob B,bob\n"
 
-        self.assertEqual(parse_member_usernames(raw), {"alice", "bob"})
+        self.assertEqual(parse_members_csv(raw), {"alice": "Alice A", "bob": "Bob B"})
 
     def test_excel_semicolon_cp1251_with_bom_free_cyrillic(self) -> None:
         raw = "full_name;username\nАлия Нурланова;@aliya\nБерик Сапаров;berik\n".encode("cp1251")
 
-        self.assertEqual(parse_member_usernames(raw), {"aliya", "berik"})
+        self.assertEqual(parse_members_csv(raw), {"aliya": "Алия Нурланова", "berik": "Берик Сапаров"})
 
     def test_utf8_bom_and_title_rows_before_header(self) -> None:
-        raw = "Members list\n\nФИО,Telegram\nАлия,@aliya\n".encode("utf-8-sig")
+        raw = "Members list\n\nФИО,Telegram\nАлия,@aliya\nБерик,@berik\n".encode("utf-8-sig")
 
-        self.assertEqual(parse_member_usernames(raw), {"aliya"})
+        self.assertEqual(parse_members_csv(raw), {"aliya": "Алия", "berik": "Берик"})
 
     def test_single_username_column(self) -> None:
-        self.assertEqual(parse_member_usernames(b"username\nalice\nbob\n"), {"alice", "bob"})
+        self.assertEqual(parse_members_csv(b"username\nalice\nbob\n"), {"alice": None, "bob": None})
+
+    def test_blank_name_cell_keeps_existing_name(self) -> None:
+        raw = b"full_name,username\n,alice\nBob B,bob\n"
+
+        self.assertEqual(parse_members_csv(raw), {"alice": None, "bob": "Bob B"})
 
     def test_missing_username_column_is_rejected(self) -> None:
         with self.assertRaisesRegex(CsvParseError, "username column"):
-            parse_member_usernames(b"full_name,email\nAlice,a@example.com\n")
+            parse_members_csv(b"full_name,email\nAlice,a@example.com\n")
 
     def test_header_without_usernames_is_rejected(self) -> None:
         with self.assertRaisesRegex(CsvParseError, "no usernames"):
-            parse_member_usernames(b"full_name,username\nAlice,\n")
+            parse_members_csv(b"full_name,username\nAlice,\n")
 
     def test_empty_file_is_rejected(self) -> None:
         with self.assertRaisesRegex(CsvParseError, "empty"):
-            parse_member_usernames(b"\n\n")
+            parse_members_csv(b"\n\n")
 
 
 class IsCsvDocumentTests(TestCase):
