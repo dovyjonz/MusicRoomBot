@@ -34,10 +34,14 @@ async def handle_location(message: types.Message) -> None:
     distance = distance_meters(lat, lon, geo_config.center_lat, geo_config.center_lon)
 
     async with AsyncSessionLocal() as db:
-        admin_flag = await is_admin(db, tg_id)
+        user = (
+            await db.execute(select(User).where(User.tg_user_id == tg_id))
+        ).scalar_one_or_none()
+        booking = await get_current_booking(db, user.id) if user else None
 
-        # ADMIN MODE: distance check only
-        if admin_flag:
+        # Admins check in like members during their own booking; otherwise
+        # their location is a distance check only.
+        if not booking and await is_admin(db, tg_id):
             status = "inside" if distance <= geo_config.radius else "outside"
             return await message.answer(
                 "🛰 *Admin distance check*\n\n"
@@ -45,13 +49,8 @@ async def handle_location(message: types.Message) -> None:
                 parse_mode=MARKDOWN_PARSE_MODE,
             )
 
-        user = (
-            await db.execute(select(User).where(User.tg_user_id == tg_id))
-        ).scalar_one_or_none()
         if not user:
             return await message.answer("⚠️ You're not registered.")
-
-        booking = await get_current_booking(db, user.id)
         if not booking:
             return await message.answer("📭 No booking right now.")
 

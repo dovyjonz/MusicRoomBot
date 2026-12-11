@@ -211,7 +211,7 @@ def setup_scheduler(bot: Bot) -> None:
     """
     scheduler.add_job(
         weekly_reset_job,
-        CronTrigger(day_of_week="sun", hour=22, minute=0),
+        CronTrigger(day_of_week="sun", hour=22, minute=0, timezone=TIMEZONE),
         kwargs={"bot": bot},
         id="weekly_reset",
         replace_existing=True,
@@ -221,7 +221,7 @@ def setup_scheduler(bot: Bot) -> None:
 
     scheduler.add_job(
         reminder_job,
-        CronTrigger(minute="*"),
+        CronTrigger(minute="*", timezone=TIMEZONE),
         kwargs={"bot": bot},
         id="reminders",
         replace_existing=True,
@@ -231,7 +231,7 @@ def setup_scheduler(bot: Bot) -> None:
 
     scheduler.add_job(
         geo_job,
-        CronTrigger(minute="*"),
+        CronTrigger(minute="*", timezone=TIMEZONE),
         kwargs={"bot": bot},
         id="geo_checks",
         replace_existing=True,
@@ -241,7 +241,7 @@ def setup_scheduler(bot: Bot) -> None:
 
     scheduler.add_job(
         expired_bans_job,
-        CronTrigger(hour=0, minute=0),
+        CronTrigger(hour=0, minute=0, timezone=TIMEZONE),
         kwargs={"bot": bot},
         id="expired_bans",
         replace_existing=True,

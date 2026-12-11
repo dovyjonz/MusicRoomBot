@@ -24,7 +24,7 @@ from app.services.club_service import is_weekly_reserved_for_date
 from app.services.config_runtime import get_runtime_config
 from app.services.config_service import get_working_hours
 from app.services.date_service import get_current_week_dates
-from app.services.time_service import now_tz, slot_start
+from app.services.time_service import now_tz, slot_start, today_tz
 from app.services.warning_service import add_warning
 
 log = logging.getLogger(__name__)
@@ -630,9 +630,12 @@ async def _do_delete_booking(db, booking, bot=None, is_admin_cancel=False) -> bo
 
 async def weekly_reset(db) -> None:
     """
-    Deletes old non-weekly bookings safely.
+    Deletes non-weekly bookings from previous days.
+
+    Runs on Sunday at 22:00, so today's bookings stay: the 22:00 slot is just
+    starting and still needs its check-in. They go in the next weekly reset.
     """
-    cutoff_date = get_current_week_dates()[0]
+    cutoff_date = today_tz()
     q = await db.execute(
         select(Booking.id).where(
             Booking.is_weekly == False,  # noqa: E712
