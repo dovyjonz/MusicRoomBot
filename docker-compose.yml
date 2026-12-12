@@ -14,6 +14,15 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    mem_limit: 384m
+    memswap_limit: 512m
+    cpus: 1
+    oom_score_adj: -900
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   postgres:
     image: postgres:16-alpine
@@ -33,6 +42,15 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
+    mem_limit: 384m
+    memswap_limit: 512m
+    cpus: 1
+    oom_score_adj: -900
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   postgres_data:
