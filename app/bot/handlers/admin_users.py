@@ -231,6 +231,7 @@ async def admin_u_act(callback: types.CallbackQuery):
             LEGACY_MENU_TEXT,
             reply_markup=admin_back_kb("admin_users"),
         )
+    granted: User | None = None
     async with AsyncSessionLocal() as db:
         user = await db.get(User, user_id)
         if user is None:
@@ -257,10 +258,8 @@ async def admin_u_act(callback: types.CallbackQuery):
                     "User not found.",
                     reply_markup=admin_back_kb("admin_users"),
                 )
-            if updated.tg_user_id is not None:
-                await send_access_granted_dm(callback.bot, updated.tg_user_id)
-            return await render_user_summary(callback, updated)
-        if action == "unban":
+            granted = updated
+        elif action == "unban":
             updated = await unban_user_by_id(db, user_id)
             if updated is None:
                 return await edit_or_answer(
@@ -269,6 +268,11 @@ async def admin_u_act(callback: types.CallbackQuery):
                     reply_markup=admin_back_kb("admin_users"),
                 )
             return await render_user_summary(callback, updated)
+    # Telegram I/O runs after the session is closed so it never holds a connection.
+    if granted is not None:
+        if granted.tg_user_id is not None:
+            await send_access_granted_dm(callback.bot, granted.tg_user_id)
+        return await render_user_summary(callback, granted)
     return await edit_or_answer(
         callback,
         "User not found.",
@@ -328,6 +332,8 @@ async def admin_u_confirm(callback: types.CallbackQuery, state: FSMContext):
             reply_markup=admin_back_kb("admin_users_admins"),
         )
 
+    revoked = False
+    revoked_tg_user_id: int | None = None
     async with AsyncSessionLocal() as db:
         user = await db.get(User, user_id)
         if user is None:
@@ -373,16 +379,10 @@ async def admin_u_confirm(callback: types.CallbackQuery, state: FSMContext):
                     "User not found.",
                     reply_markup=admin_back_kb("admin_users"),
                 )
-            if revoke_result.tg_user_id is not None:
-                await kick_from_members_chat(callback.bot, revoke_result.tg_user_id)
-            return await edit_or_answer(
-                callback,
-                f"🚫 *Access revoked*: {display}",
-                reply_markup=_users_next_kb(),
-                parse_mode=MARKDOWN_PARSE_MODE,
-            )
+            revoked = True
+            revoked_tg_user_id = revoke_result.tg_user_id
 
-        if action == "ban":
+        elif action == "ban":
             ban_user_result = await ban_user_by_id(
                 db, user_id, bot=callback.bot, reason=None
             )
@@ -406,6 +406,16 @@ async def admin_u_confirm(callback: types.CallbackQuery, state: FSMContext):
                 parse_mode=MARKDOWN_PARSE_MODE,
             )
 
+    # Telegram I/O runs after the session is closed so it never holds a connection.
+    if revoked:
+        if revoked_tg_user_id is not None:
+            await kick_from_members_chat(callback.bot, revoked_tg_user_id)
+        return await edit_or_answer(
+            callback,
+            f"🚫 *Access revoked*: {display}",
+            reply_markup=_users_next_kb(),
+            parse_mode=MARKDOWN_PARSE_MODE,
+        )
     return await edit_or_answer(
         callback,
         "Unsupported admin action.",

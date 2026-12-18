@@ -243,7 +243,7 @@ async def handle_bulk_csv(message: types.Message, state: FSMContext):
             else ""
         )
         + (
-            f"\nNotified kicked users (DM): {notified}"
+            f"\nNotified revoked users (DM): {notified}"
             + (f" (failed: {notify_failed})" if notify_failed else "")
             if (notified or notify_failed)
             else ""
