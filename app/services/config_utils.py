@@ -1,4 +1,5 @@
 # app/services/config_utils.py
+import math
 from urllib.parse import urlparse
 
 
@@ -27,6 +28,8 @@ def parse_float(
         v = float(s)
     except Exception:
         return None, "not a number"
+    if not math.isfinite(v):
+        return None, "must be a finite number"
     if minimum is not None and v < minimum:
         return None, f"must be >= {minimum}"
     if maximum is not None and v > maximum:
@@ -37,6 +40,8 @@ def parse_float(
 def is_valid_form_url(value: str) -> bool:
     """Accept only absolute http(s) links; Telegram rejects other URL buttons."""
     parsed = urlparse(value)
-    return parsed.scheme in {"http", "https"} and bool(parsed.netloc) and not any(
-        ch.isspace() for ch in value
+    return (
+        parsed.scheme in {"http", "https"}
+        and bool(parsed.netloc)
+        and not any(ch.isspace() for ch in value)
     )

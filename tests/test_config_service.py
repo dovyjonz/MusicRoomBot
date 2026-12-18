@@ -12,3 +12,9 @@ class ConfigServiceTests(TestCase):
 
     def test_parse_working_hours_defaults_malformed_value(self) -> None:
         self.assertEqual(parse_working_hours("bad"), (9, 22))
+
+    def test_parse_working_hours_rejects_out_of_order_or_out_of_range(self) -> None:
+        self.assertEqual(parse_working_hours("25-30"), (9, 22))
+        self.assertEqual(parse_working_hours("22-9"), (9, 22))
+        self.assertEqual(parse_working_hours("9-25"), (9, 22))
+        self.assertEqual(parse_working_hours("9-9"), (9, 22))

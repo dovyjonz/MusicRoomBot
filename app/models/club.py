@@ -10,6 +10,7 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -23,8 +24,13 @@ if TYPE_CHECKING:
 class Club(Base):
     __tablename__ = "clubs"
 
+    __table_args__ = (
+        Index("ix_clubs_name", "name", unique=True),
+        Index("uq_clubs_name_lower", text("lower(name)"), unique=True),
+    )
+
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    name: Mapped[str] = mapped_column(String(128), nullable=False, unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -51,9 +57,9 @@ class ClubLeader(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    club_id: Mapped[int | None] = mapped_column(
+    club_id: Mapped[int] = mapped_column(
         ForeignKey("clubs.id", ondelete="CASCADE"),
-        nullable=True,
+        nullable=False,
     )
     user_id: Mapped[int] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"),
@@ -86,9 +92,9 @@ class ClubSlotCancellation(Base):
         nullable=False,
     )
     date: Mapped[date] = mapped_column(Date, nullable=False)
-    cancelled_by_user_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id"),
-        nullable=False,
+    cancelled_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
     )
     cancelled_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -98,4 +104,4 @@ class ClubSlotCancellation(Base):
 
     club: Mapped["Club | None"] = relationship("Club")
     weekly_slot: Mapped["WeeklySlot"] = relationship("WeeklySlot")
-    cancelled_by: Mapped["User"] = relationship("User")
+    cancelled_by: Mapped["User | None"] = relationship("User")

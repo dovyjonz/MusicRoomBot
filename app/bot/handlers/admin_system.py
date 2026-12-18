@@ -63,9 +63,10 @@ async def admin_system_status(callback: types.CallbackQuery):
     await safe_answer_callback(callback)
     status = await collect_system_status()
     config = status.get("config", {})
+    timezone = status.get("timezone", "")
     text = (
         "System status\n\n"
-        f"Time now ({config.get('TIMEZONE', '')}): {now_tz().strftime('%Y-%m-%d %H:%M:%S')}\n"
+        f"Time now ({timezone}): {now_tz().strftime('%Y-%m-%d %H:%M:%S')}\n"
         f"Total users: {status.get('total_users')}\n"
         f"Allowed users: {status.get('allowed_users')}\n"
         f"Week bookings: {status.get('week_bookings')}\n"

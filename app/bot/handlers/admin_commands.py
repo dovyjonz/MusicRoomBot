@@ -4,6 +4,7 @@
 The inline admin panel lives in the other admin_*.py modules; these commands
 remain as the text-based path for the same operations.
 """
+
 from aiogram import Router, types
 from aiogram.filters import Command
 
@@ -54,6 +55,7 @@ async def cmd_system_status(message: types.Message):
 
     status = await collect_system_status()
     config = status.get("config", {})
+    timezone = status.get("timezone", "")
     jobs = get_scheduler_jobs()
     sched_lines = ["Scheduler:"]
     for job in jobs:
@@ -65,7 +67,7 @@ async def cmd_system_status(message: types.Message):
     text = (
         [
             "System Status:\n",
-            f"Time now ({config.get('TIMEZONE', '')}): {now_tz().strftime('%Y-%m-%d %H:%M:%S')}\n",
+            f"Time now ({timezone}): {now_tz().strftime('%Y-%m-%d %H:%M:%S')}\n",
             "Bot:",
             "• Running",
             "",

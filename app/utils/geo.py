@@ -13,4 +13,5 @@ def distance_meters(lat1, lon1, lat2, lon2):
         math.sin(dphi / 2) ** 2
         + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2) ** 2
     )
+    a = min(1.0, max(0.0, a))
     return 2 * R * math.atan2(math.sqrt(a), math.sqrt(1 - a))

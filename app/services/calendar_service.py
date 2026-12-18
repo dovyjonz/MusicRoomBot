@@ -16,10 +16,8 @@ def get_google_calendar_link(
     start_dt = datetime.combine(booking_date, time(booking_hour, 0)).replace(
         tzinfo=local_tz
     )
-    end_dt = start_dt + timedelta(minutes=slot_length_minutes)
-
     start_utc = start_dt.astimezone(ZoneInfo("UTC"))
-    end_utc = end_dt.astimezone(ZoneInfo("UTC"))
+    end_utc = start_utc + timedelta(minutes=slot_length_minutes)
 
     fmt = "%Y%m%dT%H%M%SZ"
     dates = f"{start_utc.strftime(fmt)}/{end_utc.strftime(fmt)}"

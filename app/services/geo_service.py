@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, SupportsFloat, SupportsIndex
@@ -27,8 +28,8 @@ log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class GeoConfig:
-    center_lat: float
-    center_lon: float
+    center_lat: float | None
+    center_lon: float | None
     radius: float
 
 
@@ -37,15 +38,22 @@ def normalize_geo_config(
     center_lon: str | bytes | SupportsFloat | SupportsIndex | None,
     radius: str | bytes | SupportsFloat | SupportsIndex | None,
 ) -> GeoConfig:
+    parsed_lat: float | None
+    parsed_lon: float | None
     try:
         parsed_lat = _to_float(center_lat)
         parsed_lon = _to_float(center_lon)
+        if not (math.isfinite(parsed_lat) and math.isfinite(parsed_lon)):
+            parsed_lat = None
+            parsed_lon = None
     except (TypeError, ValueError):
-        parsed_lat = 0.0
-        parsed_lon = 0.0
+        parsed_lat = None
+        parsed_lon = None
 
     try:
         parsed_radius = _to_float(radius)
+        if not math.isfinite(parsed_radius) or parsed_radius <= 0:
+            parsed_radius = 50.0
     except (TypeError, ValueError):
         parsed_radius = 50.0
 

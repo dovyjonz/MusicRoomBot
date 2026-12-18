@@ -4,6 +4,7 @@ from typing import TypedDict
 
 from sqlalchemy import func, select
 
+from app.core.config import TIMEZONE
 from app.core.database import AsyncSessionLocal
 from app.core.metrics import CounterSample, TimingSample, snapshot
 from app.models.booking import Booking
@@ -15,6 +16,7 @@ type RuntimeConfigSnapshot = dict[str, str | int | float | None]
 
 
 class SystemStatus(TypedDict):
+    timezone: str
     config: RuntimeConfigSnapshot
     total_users: int | None
     allowed_users: int | None
@@ -24,6 +26,7 @@ class SystemStatus(TypedDict):
 
 async def collect_system_status() -> SystemStatus:
     data: SystemStatus = {
+        "timezone": TIMEZONE,
         "config": {},
         "total_users": None,
         "allowed_users": None,

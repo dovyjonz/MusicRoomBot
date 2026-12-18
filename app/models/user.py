@@ -1,7 +1,7 @@
 # app/models/user.py
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Integer, String
+from sqlalchemy import BigInteger, Boolean, DateTime, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -9,6 +9,8 @@ from app.core.database import Base
 
 class User(Base):
     __tablename__ = "users"
+
+    __table_args__ = (Index("ix_users_banned_until", "banned_until"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
 

@@ -1,3 +1,4 @@
+import math
 from datetime import datetime
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, TestCase
@@ -19,7 +20,7 @@ class GeoServiceTests(TestCase):
     def test_normalize_geo_config_defaults_invalid_center_together(self) -> None:
         self.assertEqual(
             normalize_geo_config("bad", "71.2", "80"),
-            GeoConfig(center_lat=0.0, center_lon=0.0, radius=80.0),
+            GeoConfig(center_lat=None, center_lon=None, radius=80.0),
         )
 
     def test_normalize_geo_config_defaults_invalid_radius(self) -> None:
@@ -27,6 +28,23 @@ class GeoServiceTests(TestCase):
             normalize_geo_config("51.1", "71.2", None),
             GeoConfig(center_lat=51.1, center_lon=71.2, radius=50.0),
         )
+
+    def test_normalize_geo_config_rejects_non_finite_values(self) -> None:
+        config = normalize_geo_config("nan", "nan", "nan")
+
+        self.assertIsNone(config.center_lat)
+        self.assertIsNone(config.center_lon)
+        self.assertEqual(config.radius, 50.0)
+        self.assertFalse(math.isnan(config.radius))
+
+    def test_normalize_geo_config_rejects_inf_and_non_positive_radius(self) -> None:
+        for radius in ("inf", "-inf", "0", "-5"):
+            config = normalize_geo_config("51.1", "71.2", radius)
+            self.assertEqual(config.radius, 50.0, radius)
+
+        config = normalize_geo_config("inf", "-inf", "80")
+        self.assertIsNone(config.center_lat)
+        self.assertIsNone(config.center_lon)
 
 
 class GeoPromptTests(IsolatedAsyncioTestCase):
@@ -48,13 +66,22 @@ class GeoPromptTests(IsolatedAsyncioTestCase):
         bot = AsyncMock()
 
         with (
-            patch("app.services.geo_service.AsyncSessionLocal", side_effect=[read_cm, write_cm]),
+            patch(
+                "app.services.geo_service.AsyncSessionLocal",
+                side_effect=[read_cm, write_cm],
+            ),
             patch(
                 "app.services.geo_service.now_tz",
                 return_value=datetime(2026, 5, 19, 14, 0, tzinfo=ZoneInfo(TIMEZONE)),
             ),
-            patch("app.services.geo_service.get_runtime_config", new=AsyncMock(return_value="120")),
-            patch("app.services.geo_service.is_first_in_chain", new=AsyncMock(return_value=True)),
+            patch(
+                "app.services.geo_service.get_runtime_config",
+                new=AsyncMock(return_value="120"),
+            ),
+            patch(
+                "app.services.geo_service.is_first_in_chain",
+                new=AsyncMock(return_value=True),
+            ),
         ):
             await process_geo_checks(bot)
 
@@ -80,7 +107,10 @@ class GeoPromptTests(IsolatedAsyncioTestCase):
                 "app.services.geo_service.now_tz",
                 return_value=datetime(2026, 5, 19, 14, 11, tzinfo=ZoneInfo(TIMEZONE)),
             ),
-            patch("app.services.geo_service.get_runtime_config", new=AsyncMock(return_value="10")),
+            patch(
+                "app.services.geo_service.get_runtime_config",
+                new=AsyncMock(return_value="10"),
+            ),
         ):
             await process_geo_checks(bot)
 

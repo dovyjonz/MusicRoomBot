@@ -36,6 +36,7 @@ class AlembicMetadataTests(TestCase):
                 "gift_offers",
                 "swap_offers",
                 "users",
+                "warning_events",
                 "weekly_slots",
             },
             set(Base.metadata.tables),

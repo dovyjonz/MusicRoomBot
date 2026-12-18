@@ -188,27 +188,27 @@ class AdminInputsTests(IsolatedAsyncioTestCase):
         set_config_value.assert_not_awaited()
         state.clear.assert_not_awaited()
 
-    async def test_admin_custom_value_input_rejects_blank_for_required_chat_id(self) -> None:
-        await self._assert_required_chat_id_rejects_clear_value("")
+    async def test_admin_custom_value_input_clears_optional_chat_id(self) -> None:
+        for value_text in ("", "none"):
+            with self.subTest(value_text=value_text):
+                state = AsyncMock()
+                state.get_data.return_value = {
+                    "admin_action": "cfg_chat_id",
+                    "admin_config_key": "member_topic_id",
+                }
+                message = SimpleNamespace(text=value_text, answer=AsyncMock())
+                db = SimpleNamespace()
+                session_cm = AsyncMock()
+                session_cm.__aenter__.return_value = db
+                session_cm.__aexit__.return_value = False
 
-    async def test_admin_custom_value_input_rejects_none_for_required_chat_id(self) -> None:
-        await self._assert_required_chat_id_rejects_clear_value("none")
+                with (
+                    patch("app.bot.handlers.admin_inputs.check_admin_and_reply", new=AsyncMock(return_value=True)),
+                    patch("app.bot.handlers.admin_inputs.AsyncSessionLocal", return_value=session_cm),
+                    patch("app.bot.handlers.admin_inputs.set_config_value", new=AsyncMock()) as set_config_value,
+                ):
+                    await admin_custom_value_input(message, state)
 
-    async def _assert_required_chat_id_rejects_clear_value(self, value_text: str) -> None:
-        state = AsyncMock()
-        state.get_data.return_value = {
-            "admin_action": "cfg_chat_id",
-            "admin_config_key": "member_topic_id",
-        }
-
-        message = SimpleNamespace(text=value_text, answer=AsyncMock())
-
-        with (
-            patch("app.bot.handlers.admin_inputs.check_admin_and_reply", new=AsyncMock(return_value=True)),
-            patch("app.bot.handlers.admin_inputs.set_config_value", new=AsyncMock()) as set_config_value,
-        ):
-            await admin_custom_value_input(message, state)
-
-        set_config_value.assert_not_awaited()
-        state.clear.assert_not_awaited()
-        message.answer.assert_awaited_once_with("Value must be numeric.")
+                set_config_value.assert_awaited_once_with(db, "member_topic_id", "")
+                state.clear.assert_awaited_once()
+                self.assertEqual(message.answer.await_args.args[0], "member_topic_id cleared.")

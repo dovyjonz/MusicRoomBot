@@ -43,6 +43,7 @@ def _get_optional_int_env(name: str, default: int | None) -> int | None:
     except Exception:
         return default
 
+
 DEFAULTS: dict[str, RuntimeConfigValue] = {
     "geo_radius": 50.0,
     "geo_center_lat": None,
@@ -60,10 +61,18 @@ DEFAULTS: dict[str, RuntimeConfigValue] = {
     "rules_text": "Need to be updated.",
     "access_form_url": ACCESS_FORM_URL,
 }
-OPTIONAL_INT_CONFIG_KEYS = {"equipment_topic_id"}
+OPTIONAL_INT_CONFIG_KEYS = {
+    "admin_chat_id",
+    "warning_chat_id",
+    "access_chat_id",
+    "member_chat_id",
+    "member_topic_id",
+    "equipment_topic_id",
+}
 
 _CACHE: dict[str, tuple[RuntimeConfigValue, float]] = {}
 _CACHE_LOCK = asyncio.Lock()
+_CACHE_GENERATION = 0
 
 
 def invalidate_runtime_config_cache(key: str | None = None) -> None:
@@ -72,6 +81,8 @@ def invalidate_runtime_config_cache(key: str | None = None) -> None:
 
     Called after config updates to avoid serving stale values.
     """
+    global _CACHE_GENERATION
+    _CACHE_GENERATION += 1
     if key is None:
         _CACHE.clear()
     else:
@@ -205,15 +216,17 @@ async def get_many(keys: list[str]) -> dict[str, RuntimeConfigValue]:
             query_keys.append(key)
 
         rows: dict[str, str] = {}
+        generation = _CACHE_GENERATION
         if query_keys:
             async with AsyncSessionLocal() as db:
                 rows = await get_config_values(db, query_keys)
 
         expires_at = monotonic() + ttl
+        cache_is_current = generation == _CACHE_GENERATION
         for key in query_keys:
             value = _cast_value(key, rows.get(key))
             result[key] = value
-            if ttl > 0:
+            if ttl > 0 and cache_is_current:
                 _CACHE[key] = (value, expires_at)
 
     return result
