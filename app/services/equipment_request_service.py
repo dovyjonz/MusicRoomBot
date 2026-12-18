@@ -5,12 +5,12 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from app.models.equipment_request import EquipmentRequest
 from app.models.equipment_request_range import EquipmentRequestRange
-from app.services.time_service import now_tz
+from app.services.time_service import TZ, now_tz
 
 log = logging.getLogger(__name__)
 
@@ -42,24 +42,27 @@ def _requester_line(request: EquipmentRequest) -> str:
 
 
 def format_equipment_datetime(dt: datetime) -> str:
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(TZ)
     return dt.strftime("%Y-%m-%d %H:%M")
 
 
 def format_equipment_range(start_at: datetime, end_at: datetime) -> str:
-    return f"{format_equipment_datetime(start_at)} -> {format_equipment_datetime(end_at)}"
+    return (
+        f"{format_equipment_datetime(start_at)} -> {format_equipment_datetime(end_at)}"
+    )
 
 
 def summarize_equipment_ranges(ranges) -> str:
     if not ranges:
         return "-"
     return "\n".join(
-        f"- {format_equipment_range(item.start_at, item.end_at)}"
-        for item in ranges
+        f"- {format_equipment_range(item.start_at, item.end_at)}" for item in ranges
     )
 
 
 def _equipment_block(request: EquipmentRequest) -> str:
-    return "Equipment:\n" f"{request.equipment_text.strip()}"
+    return f"Equipment:\n{request.equipment_text.strip()}"
 
 
 def _format_shared_request_details(request: EquipmentRequest) -> str:
@@ -106,7 +109,12 @@ def render_equipment_request_review(request: EquipmentRequest) -> str:
 
 def render_equipment_request_status(request: EquipmentRequest) -> str:
     if request.status == "approved":
-        lines = ["Equipment request approved", "", _format_status_request_details(request), ""]
+        lines = [
+            "Equipment request approved",
+            "",
+            _format_status_request_details(request),
+            "",
+        ]
         lines.append(f"DM sent: {'yes' if request.requester_dm_sent else 'no'}")
         if not request.requester_dm_sent and request.requester_dm_error:
             lines.append(f"DM error: {request.requester_dm_error}")
@@ -118,7 +126,12 @@ def render_equipment_request_status(request: EquipmentRequest) -> str:
         return "\n".join(lines)
 
     if request.status == "declined":
-        lines = ["Equipment request declined", "", _format_status_request_details(request), ""]
+        lines = [
+            "Equipment request declined",
+            "",
+            _format_status_request_details(request),
+            "",
+        ]
         lines.append(f"DM sent: {'yes' if request.requester_dm_sent else 'no'}")
         if not request.requester_dm_sent and request.requester_dm_error:
             lines.append(f"DM error: {request.requester_dm_error}")
@@ -226,27 +239,38 @@ async def get_future_approved_request(
     return request
 
 
-async def get_equipment_request_with_ranges(db, request_id: int) -> EquipmentRequest | None:
+async def get_equipment_request_with_ranges(
+    db, request_id: int
+) -> EquipmentRequest | None:
     return (
         await _maybe_await(
             db.execute(
                 select(EquipmentRequest)
                 .options(selectinload(EquipmentRequest.ranges))
                 .where(EquipmentRequest.id == request_id)
+                .execution_options(populate_existing=True)
             )
         )
     ).scalar_one_or_none()
 
 
-async def create_equipment_request(db, *, ranges: list[dict[str, Any]], **fields: Any) -> EquipmentRequest:
+class EquipmentRequestReloadError(RuntimeError):
+    def __init__(self, request_id: int) -> None:
+        super().__init__("Equipment request was created but could not be reloaded.")
+        self.request_id = request_id
+
+
+async def create_equipment_request(
+    db, *, ranges: list[dict[str, Any]], **fields: Any
+) -> EquipmentRequest:
     fields.setdefault("status", "submitted")
     # Avoid passing needed_at_text in fields as it is calculated below
     fields.pop("needed_at_text", None)
-    
+
     request = EquipmentRequest(**fields, needed_at_text="")
     db.add(request)
     await _maybe_await(db.flush())
-    
+
     range_rows = [
         EquipmentRequestRange(
             equipment_request_id=request.id,
@@ -259,18 +283,14 @@ async def create_equipment_request(db, *, ranges: list[dict[str, Any]], **fields
     request.needed_at_text = summarize_equipment_ranges(range_rows)
     db.add_all(range_rows)
     db.add(request)
+    request_id = request.id
     await _maybe_await(db.commit())
-    reloaded = await get_equipment_request_with_ranges(db, request.id)
+    try:
+        reloaded = await get_equipment_request_with_ranges(db, request_id)
+    except Exception as exc:
+        raise EquipmentRequestReloadError(request_id) from exc
     if reloaded is None:
-        raise RuntimeError("Equipment request was created but could not be reloaded.")
-    log.info(
-        "Equipment request created",
-        extra={
-            "equipment_request_id": reloaded.id,
-            "requester_tg_user_id": reloaded.requester_tg_user_id,
-            "range_count": len(reloaded.ranges),
-        },
-    )
+        raise EquipmentRequestReloadError(request_id)
     return reloaded
 
 
@@ -324,32 +344,34 @@ async def replace_equipment_request_ranges(
     *,
     ranges: list[dict[str, datetime]],
 ) -> EquipmentRequest:
-    await _maybe_await(
-        db.execute(
-            delete(EquipmentRequestRange).where(
-                EquipmentRequestRange.equipment_request_id == request.id
-            )
-        )
-    )
+    # Refresh the relationship before replacing it so callers that already
+    # preloaded request.ranges and callers that did not both hit a clean
+    # delete-orphan/insert path instead of a stale identity-map error.
+    await _maybe_await(db.refresh(request, attribute_names=["ranges"]))
     range_rows = [
         EquipmentRequestRange(
-            equipment_request_id=request.id,
             sort_order=index,
             start_at=item["start_at"],
             end_at=item["end_at"],
         )
         for index, item in enumerate(ranges)
     ]
+    request.ranges.clear()
+    request.ranges.extend(range_rows)
     request.needed_at_text = summarize_equipment_ranges(range_rows)
-    db.add_all(range_rows)
     db.add(request)
     await _maybe_await(db.commit())
     reloaded = await get_equipment_request_with_ranges(db, request.id)
     if reloaded is None:
-        raise RuntimeError("Equipment request ranges were updated but could not be reloaded.")
+        raise RuntimeError(
+            "Equipment request ranges were updated but could not be reloaded."
+        )
     log.info(
         "Equipment request ranges replaced",
-        extra={"equipment_request_id": reloaded.id, "range_count": len(reloaded.ranges)},
+        extra={
+            "equipment_request_id": reloaded.id,
+            "range_count": len(reloaded.ranges),
+        },
     )
     return reloaded
 
@@ -414,22 +436,12 @@ async def approve_equipment_request(
     *,
     admin_tg_user_id: int,
 ) -> EquipmentRequest:
-    _ensure_decidable(request)
-    request.status = "approved"
-    request.admin_tg_user_id = admin_tg_user_id
-    request.decided_at = now_tz()
-    db.add(request)
-    await _maybe_await(db.commit())
-    await _maybe_await(db.refresh(request))
-    await _maybe_await(db.refresh(request, attribute_names=["ranges"]))
-    log.info(
-        "Equipment request approved",
-        extra={
-            "equipment_request_id": request.id,
-            "admin_tg_user_id": admin_tg_user_id,
-        },
+    return await _decide_equipment_request(
+        db,
+        request,
+        status="approved",
+        admin_tg_user_id=admin_tg_user_id,
     )
-    return request
 
 
 async def decline_equipment_request(
@@ -438,22 +450,50 @@ async def decline_equipment_request(
     *,
     admin_tg_user_id: int,
 ) -> EquipmentRequest:
-    _ensure_decidable(request)
-    request.status = "declined"
-    request.admin_tg_user_id = admin_tg_user_id
-    request.decided_at = now_tz()
-    db.add(request)
+    return await _decide_equipment_request(
+        db,
+        request,
+        status="declined",
+        admin_tg_user_id=admin_tg_user_id,
+    )
+
+
+async def _decide_equipment_request(
+    db,
+    request: EquipmentRequest,
+    *,
+    status: str,
+    admin_tg_user_id: int,
+) -> EquipmentRequest:
+    locked = (
+        await _maybe_await(
+            db.execute(
+                select(EquipmentRequest)
+                .where(EquipmentRequest.id == request.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        )
+    ).scalar_one_or_none()
+    target = locked or request
+    _ensure_decidable(target)
+    target.status = status
+    target.admin_tg_user_id = admin_tg_user_id
+    target.decided_at = now_tz()
+    db.add(target)
     await _maybe_await(db.commit())
-    await _maybe_await(db.refresh(request))
-    await _maybe_await(db.refresh(request, attribute_names=["ranges"]))
+    await _maybe_await(db.refresh(target))
+    await _maybe_await(db.refresh(target, attribute_names=["ranges"]))
     log.info(
-        "Equipment request declined",
+        "Equipment request approved"
+        if status == "approved"
+        else "Equipment request declined",
         extra={
-            "equipment_request_id": request.id,
+            "equipment_request_id": target.id,
             "admin_tg_user_id": admin_tg_user_id,
         },
     )
-    return request
+    return target
 
 
 def parse_equipment_ranges_text(raw_text: str) -> list[dict[str, datetime]]:
@@ -464,7 +504,9 @@ def parse_equipment_ranges_text(raw_text: str) -> list[dict[str, datetime]]:
             continue
         parts = text.split("->", 1)
         if len(parts) != 2:
-            raise ValueError(f"Line {index}: use `YYYY-MM-DD HH:MM -> YYYY-MM-DD HH:MM`.")
+            raise ValueError(
+                f"Line {index}: use `YYYY-MM-DD HH:MM -> YYYY-MM-DD HH:MM`."
+            )
         try:
             start_at = datetime.strptime(parts[0].strip(), "%Y-%m-%d %H:%M").replace(
                 tzinfo=now_tz().tzinfo

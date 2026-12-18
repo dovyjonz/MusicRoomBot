@@ -2,18 +2,18 @@ import logging
 
 from aiogram import Router, types
 from aiogram.filters import Command
-from sqlalchemy import select
 
 from app.bot.constants.dates import WEEKDAYS
 from app.bot.handlers.admin_shared import check_admin_and_reply
 from app.core.database import AsyncSessionLocal
-from app.models.booking import Booking
-from app.services.booking_service import cancel_booking_by_admin, weekly_reset
-from app.services.club_service import set_admin_weekly_slot
+from app.services.booking_service import weekly_reset
+from app.services.club_service import (
+    notify_weekly_slot_bookings_cancelled,
+    reserve_weekly_slot,
+)
 from app.services.config_runtime import get_runtime_config
 from app.services.config_service import set_config_value
 from app.services.config_utils import parse_float, parse_int
-from app.services.date_service import get_current_week_date
 
 router = Router()
 log = logging.getLogger(__name__)
@@ -35,41 +35,38 @@ async def cmd_add_weekly(message: types.Message):
     except ValueError:
         await message.answer("Hour must be an integer.")
         return
+    if not 0 <= hour <= 23:
+        await message.answer("Hour must be between 0 and 23.")
+        return
 
     group = parts[3]
-    try:
-        weekday_idx = WEEKDAYS.index(weekday_name)
-    except ValueError:
+    weekday_lookup = {name.casefold(): idx for idx, name in enumerate(WEEKDAYS)}
+    weekday_idx = weekday_lookup.get(weekday_name.casefold())
+    if weekday_idx is None:
         await message.answer("Invalid weekday name. Use one of: " + ", ".join(WEEKDAYS))
         return
 
-    cancelled_count = 0
     async with AsyncSessionLocal() as db:
-        await set_admin_weekly_slot(
+        result = await reserve_weekly_slot(
             db,
             weekday=weekday_idx,
             hour=hour,
             group_name=group,
+            club_id=None,
         )
 
-        target_date = get_current_week_date(weekday_idx)
-        booking = (
-            await db.execute(
-                select(Booking).where(Booking.date == target_date, Booking.hour == hour)
-            )
-        ).scalar_one_or_none()
-        if booking and await cancel_booking_by_admin(
-            db,
-            booking.id,
-            message.bot,
-            notify_reason="cancelled by admin because the slot became weekly reserved.",
-        ):
-            cancelled_count += 1
+    cancelled_count = len(result.cancelled_bookings)
+    await notify_weekly_slot_bookings_cancelled(
+        message.bot,
+        result.cancelled_bookings,
+    )
 
-    result = f"Weekly slot set: {weekday_name} {hour}:00 for {group}."
+    result_text = f"Weekly slot set: {WEEKDAYS[weekday_idx]} {hour}:00 for {group}."
     if cancelled_count > 0:
-        result += f"\n⚠️ {cancelled_count} conflicting booking(s) found and cancelled."
-    await message.answer(result)
+        result_text += (
+            f"\n⚠️ {cancelled_count} conflicting booking(s) found and cancelled."
+        )
+    await message.answer(result_text)
 
 
 @router.message(Command("reset_weekly_now"))
@@ -368,4 +365,6 @@ async def cmd_working_hours(message: types.Message):
     async with AsyncSessionLocal() as db:
         await set_config_value(db, f"working_hours_{weekday}", f"{start}-{end}")
 
-    await message.answer(f"Working hours for {weekday} updated to {start}:00 - {end}:00")
+    await message.answer(
+        f"Working hours for {weekday} updated to {start}:00 - {end}:00"
+    )

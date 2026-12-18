@@ -10,7 +10,7 @@ import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import create_engine, inspect
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.pool import StaticPool
 
 from app.models.equipment_request import EquipmentRequest
@@ -20,12 +20,14 @@ from app.services.equipment_request_service import (
     check_equipment_ranges_overlap,
     create_equipment_request,
     decline_equipment_request,
+    format_equipment_datetime,
     record_equipment_request_dm_result,
     record_equipment_request_review_message,
     record_equipment_request_topic_post_result,
     render_equipment_request_review,
     render_equipment_request_status,
     render_equipment_topic_post,
+    replace_equipment_request_ranges,
     update_equipment_request_field,
 )
 
@@ -136,7 +138,9 @@ class EquipmentRequestMigrationRoundTripTests(TestCase):
             / "versions"
             / "8f2d1a7c9b4e_add_equipment_requests.py"
         )
-        spec = util.spec_from_file_location("equipment_request_migration", migration_path)
+        spec = util.spec_from_file_location(
+            "equipment_request_migration", migration_path
+        )
         assert spec is not None and spec.loader is not None
         module = util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -157,14 +161,25 @@ class EquipmentRequestMigrationRoundTripTests(TestCase):
                 create_table_args, _ = op_spy.create_table_calls[0]
                 self.assertEqual(create_table_args[0], "equipment_requests")
                 create_table_columns = list(create_table_args[1:])
-                create_table_map = {column.name: column for column in create_table_columns}
+                create_table_map = {
+                    column.name: column for column in create_table_columns
+                }
                 self.assertTrue(create_table_map["submitted_at"].type.timezone)
                 self.assertFalse(create_table_map["status"].nullable)
-                self.assertEqual(create_table_map["status"].server_default.arg.text.strip("'"), "submitted")
+                self.assertEqual(
+                    create_table_map["status"].server_default.arg.text.strip("'"),
+                    "submitted",
+                )
                 self.assertFalse(create_table_map["requester_dm_sent"].nullable)
-                self.assertEqual(create_table_map["requester_dm_sent"].server_default.arg.text, "FALSE")
+                self.assertEqual(
+                    create_table_map["requester_dm_sent"].server_default.arg.text,
+                    "FALSE",
+                )
                 self.assertFalse(create_table_map["equipment_post_sent"].nullable)
-                self.assertEqual(create_table_map["equipment_post_sent"].server_default.arg.text, "FALSE")
+                self.assertEqual(
+                    create_table_map["equipment_post_sent"].server_default.arg.text,
+                    "FALSE",
+                )
 
                 inspector = inspect(conn)
                 self.assertIn("equipment_requests", inspector.get_table_names())
@@ -207,18 +222,25 @@ class EquipmentRequestMigrationRoundTripTests(TestCase):
 
                 self.assertIsInstance(columns["submitted_at"]["type"], sa.DateTime)
                 self.assertFalse(columns["submitted_at"]["nullable"])
-                self.assertEqual(columns["submitted_at"]["default"], "CURRENT_TIMESTAMP")
+                self.assertEqual(
+                    columns["submitted_at"]["default"], "CURRENT_TIMESTAMP"
+                )
 
                 self.assertIsInstance(columns["requester_dm_sent"]["type"], sa.Boolean)
                 self.assertFalse(columns["requester_dm_sent"]["nullable"])
                 self.assertEqual(columns["requester_dm_sent"]["default"], "FALSE")
 
-                self.assertIsInstance(columns["equipment_post_sent"]["type"], sa.Boolean)
+                self.assertIsInstance(
+                    columns["equipment_post_sent"]["type"], sa.Boolean
+                )
                 self.assertFalse(columns["equipment_post_sent"]["nullable"])
                 self.assertEqual(columns["equipment_post_sent"]["default"], "FALSE")
 
                 self.assertEqual(
-                    {index["name"] for index in inspector.get_indexes("equipment_requests")},
+                    {
+                        index["name"]
+                        for index in inspector.get_indexes("equipment_requests")
+                    },
                     {
                         "ix_equipment_requests_requester_tg_user_id",
                         "ix_equipment_requests_review_chat_message",
@@ -296,7 +318,7 @@ class EquipmentRequestServiceTests(TestCase):
                 "Event: Spring Jam\n"
                 "Venue: Main Hall\n"
                 "Requested time ranges:\n"
-                "- 2026-03-30 18:00 -> 2026-03-30 22:00\n"
+                "- 2026-03-30 23:00 -> 2026-03-31 03:00\n"
                 "Equipment:\n"
                 "- 2 microphones\n"
                 "- drum kit\n"
@@ -321,7 +343,7 @@ class EquipmentRequestServiceTests(TestCase):
                 "Event: Spring Jam\n"
                 "Venue: Main Hall\n"
                 "Requested time ranges:\n"
-                "- 2026-03-30 18:00 -> 2026-03-30 22:00\n"
+                "- 2026-03-30 23:00 -> 2026-03-31 03:00\n"
                 "Equipment:\n"
                 "- 2 microphones\n"
                 "- drum kit\n"
@@ -346,7 +368,7 @@ class EquipmentRequestServiceTests(TestCase):
                 "Event: Spring Jam\n"
                 "Venue: Main Hall\n"
                 "Requested time ranges:\n"
-                "- 2026-03-30 18:00 -> 2026-03-30 22:00\n"
+                "- 2026-03-30 23:00 -> 2026-03-31 03:00\n"
                 "Equipment:\n"
                 "- 2 microphones\n"
                 "- drum kit\n"
@@ -372,7 +394,7 @@ class EquipmentRequestServiceTests(TestCase):
                 "Event: Spring Jam\n"
                 "Venue: Main Hall\n"
                 "Requested time ranges:\n"
-                "- 2026-03-30 18:00 -> 2026-03-30 22:00\n"
+                "- 2026-03-30 23:00 -> 2026-03-31 03:00\n"
                 "Equipment:\n"
                 "- 2 microphones\n"
                 "- drum kit\n"
@@ -404,7 +426,7 @@ class EquipmentRequestServiceTests(TestCase):
                 "Event: Spring Jam\n"
                 "Venue: Main Hall\n"
                 "Requested time ranges:\n"
-                "- 2026-03-30 18:00 -> 2026-03-30 22:00\n"
+                "- 2026-03-30 23:00 -> 2026-03-31 03:00\n"
                 "Equipment:\n"
                 "- 2 microphones\n"
                 "- drum kit\n"
@@ -437,7 +459,7 @@ class EquipmentRequestServiceTests(TestCase):
                 "Event: Spring Jam\n"
                 "Venue: Main Hall\n"
                 "Requested time ranges:\n"
-                "- 2026-03-30 18:00 -> 2026-03-30 22:00\n"
+                "- 2026-03-30 23:00 -> 2026-03-31 03:00\n"
                 "Equipment:\n"
                 "- 2 microphones\n"
                 "- drum kit\n"
@@ -456,7 +478,7 @@ class EquipmentRequestServiceTests(TestCase):
             (
                 "🎤 Approved equipment request\n\n"
                 "Requested time ranges:\n"
-                "- 2026-03-30 18:00 -> 2026-03-30 22:00\n"
+                "- 2026-03-30 23:00 -> 2026-03-31 03:00\n"
                 "Equipment:\n"
                 "- 2 microphones\n"
                 "- drum kit"
@@ -623,7 +645,9 @@ class EquipmentRequestServiceTests(TestCase):
             EquipmentRequest.metadata.drop_all(engine)
             engine.dispose()
 
-    def test_update_equipment_request_field_rejects_sqlalchemy_instance_attribute(self) -> None:
+    def test_update_equipment_request_field_rejects_sqlalchemy_instance_attribute(
+        self,
+    ) -> None:
         engine = create_engine(
             "sqlite://",
             connect_args={"check_same_thread": False},
@@ -765,12 +789,16 @@ class EquipmentRequestServiceTests(TestCase):
                     return_value=decided_at,
                 ):
                     approved = asyncio.run(
-                        approve_equipment_request(session, request, admin_tg_user_id=999)
+                        approve_equipment_request(
+                            session, request, admin_tg_user_id=999
+                        )
                     )
 
                 with self.assertRaises(ValueError):
                     asyncio.run(
-                        approve_equipment_request(session, approved, admin_tg_user_id=555)
+                        approve_equipment_request(
+                            session, approved, admin_tg_user_id=555
+                        )
                     )
 
                 self.assertEqual(approved.status, "approved")
@@ -812,12 +840,16 @@ class EquipmentRequestServiceTests(TestCase):
                     return_value=decided_at,
                 ):
                     declined = asyncio.run(
-                        decline_equipment_request(session, request, admin_tg_user_id=555)
+                        decline_equipment_request(
+                            session, request, admin_tg_user_id=555
+                        )
                     )
 
                 with self.assertRaises(ValueError):
                     asyncio.run(
-                        decline_equipment_request(session, declined, admin_tg_user_id=999)
+                        decline_equipment_request(
+                            session, declined, admin_tg_user_id=999
+                        )
                     )
 
                 self.assertEqual(declined.status, "declined")
@@ -859,12 +891,16 @@ class EquipmentRequestServiceTests(TestCase):
                     return_value=decided_at,
                 ):
                     declined = asyncio.run(
-                        decline_equipment_request(session, request, admin_tg_user_id=555)
+                        decline_equipment_request(
+                            session, request, admin_tg_user_id=555
+                        )
                     )
 
                 with self.assertRaises(ValueError):
                     asyncio.run(
-                        approve_equipment_request(session, declined, admin_tg_user_id=999)
+                        approve_equipment_request(
+                            session, declined, admin_tg_user_id=999
+                        )
                     )
 
                 self.assertEqual(declined.status, "declined")
@@ -906,12 +942,16 @@ class EquipmentRequestServiceTests(TestCase):
                     return_value=decided_at,
                 ):
                     approved = asyncio.run(
-                        approve_equipment_request(session, request, admin_tg_user_id=999)
+                        approve_equipment_request(
+                            session, request, admin_tg_user_id=999
+                        )
                     )
 
                 with self.assertRaises(ValueError):
                     asyncio.run(
-                        decline_equipment_request(session, approved, admin_tg_user_id=555)
+                        decline_equipment_request(
+                            session, approved, admin_tg_user_id=555
+                        )
                     )
 
                 self.assertEqual(approved.status, "approved")
@@ -955,7 +995,9 @@ class EquipmentRequestServiceTests(TestCase):
                     return_value=decided_at,
                 ):
                     approved = asyncio.run(
-                        approve_equipment_request(session, request, admin_tg_user_id=999)
+                        approve_equipment_request(
+                            session, request, admin_tg_user_id=999
+                        )
                     )
 
                 self.assertEqual(approved.status, "approved")
@@ -998,6 +1040,101 @@ class EquipmentRequestServiceTests(TestCase):
                 self.assertEqual(
                     declined.decided_at.replace(tzinfo=ZoneInfo("UTC")),
                     decided_at,
+                )
+        finally:
+            EquipmentRequest.metadata.drop_all(engine)
+            engine.dispose()
+
+
+class EquipmentRequestRangeReplacementTests(TestCase):
+    def test_format_equipment_datetime_converts_utc_to_almaty(self) -> None:
+        dt = datetime(2026, 3, 30, 18, 0, tzinfo=UTC)
+
+        self.assertEqual(format_equipment_datetime(dt), "2026-03-30 23:00")
+
+    def test_replace_equipment_request_ranges_with_preloaded_ranges_on_sqlite(
+        self,
+    ) -> None:
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+
+        try:
+            EquipmentRequest.metadata.create_all(engine)
+
+            with Session(engine) as session:
+                request = EquipmentRequest(
+                    requester_tg_user_id=123456789,
+                    requester_username="john",
+                    full_name="John Smith",
+                    club_name="Jazz Club",
+                    event_name="Spring Jam",
+                    venue="Main Hall",
+                    equipment_text="- 2 microphones",
+                    needed_at_text="old",
+                    reason_text="rehearsal",
+                )
+                session.add(request)
+                session.commit()
+                session.refresh(request)
+                request_id = request.id
+                session.add(
+                    EquipmentRequestRange(
+                        equipment_request_id=request_id,
+                        sort_order=0,
+                        start_at=aware_datetime(2026, 3, 29, 10, 0),
+                        end_at=aware_datetime(2026, 3, 29, 12, 0),
+                    )
+                )
+                session.commit()
+
+                preloaded = (
+                    session.execute(
+                        sa.select(EquipmentRequest)
+                        .options(selectinload(EquipmentRequest.ranges))
+                        .where(EquipmentRequest.id == request_id)
+                    )
+                ).scalar_one()
+                self.assertEqual(len(preloaded.ranges), 1)
+
+                updated = asyncio.run(
+                    replace_equipment_request_ranges(
+                        session,
+                        preloaded,
+                        ranges=[
+                            {
+                                "start_at": aware_datetime(2026, 3, 30, 10, 0),
+                                "end_at": aware_datetime(2026, 3, 30, 12, 0),
+                            },
+                            {
+                                "start_at": aware_datetime(2026, 3, 31, 14, 0),
+                                "end_at": aware_datetime(2026, 3, 31, 16, 0),
+                            },
+                        ],
+                    )
+                )
+
+                self.assertEqual(len(updated.ranges), 2)
+                self.assertEqual(
+                    updated.needed_at_text,
+                    "- 2026-03-30 15:00 -> 2026-03-30 17:00\n"
+                    "- 2026-03-31 19:00 -> 2026-03-31 21:00",
+                )
+
+            with Session(engine) as fresh:
+                reloaded = (
+                    fresh.execute(
+                        sa.select(EquipmentRequest)
+                        .options(selectinload(EquipmentRequest.ranges))
+                        .where(EquipmentRequest.id == request_id)
+                    )
+                ).scalar_one()
+                self.assertEqual(len(reloaded.ranges), 2)
+                self.assertEqual(
+                    [item.sort_order for item in reloaded.ranges],
+                    [0, 1],
                 )
         finally:
             EquipmentRequest.metadata.drop_all(engine)

@@ -4,6 +4,8 @@ from __future__ import annotations
 import logging
 
 from aiogram import F, Router, types
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.fsm.context import FSMContext
 
 from app.bot.handlers.admin_shared import AdminInputStates, check_admin_callback
 from app.bot.keyboards.admin_inline_kb import admin_back_kb
@@ -97,12 +99,27 @@ async def _refresh_review_message(
     reply_markup = _review_markup(request)
 
     if request.review_chat_id is not None and request.review_message_id is not None:
-        await bot.edit_message_text(
-            text=text,
-            chat_id=request.review_chat_id,
-            message_id=request.review_message_id,
-            reply_markup=reply_markup,
-        )
+        try:
+            await bot.edit_message_text(
+                text=text,
+                chat_id=request.review_chat_id,
+                message_id=request.review_message_id,
+                reply_markup=reply_markup,
+            )
+        except TelegramBadRequest as exc:
+            if "message is not modified" in str(exc).lower():
+                return
+            log.warning(
+                "Failed to edit equipment request review message",
+                extra={
+                    "equipment_request_id": request.id,
+                    "review_chat_id": request.review_chat_id,
+                    "review_message_id": request.review_message_id,
+                    "error": str(exc),
+                },
+            )
+            if fallback_target is not None:
+                await edit_or_answer(fallback_target, text, reply_markup=reply_markup)
         return
 
     if fallback_target is not None:
@@ -110,10 +127,11 @@ async def _refresh_review_message(
 
 
 @router.callback_query(F.data.startswith("equipreq_refresh_"))
-async def equipment_request_refresh(callback: types.CallbackQuery):
+async def equipment_request_refresh(callback: types.CallbackQuery, state: FSMContext):
     if not await check_admin_callback(callback):
         return
     await safe_answer_callback(callback)
+    await state.clear()
     request_id = int(callback.data.rsplit("_", 1)[1])
 
     async with AsyncSessionLocal() as db:
@@ -130,10 +148,11 @@ async def equipment_request_refresh(callback: types.CallbackQuery):
 
 
 @router.callback_query(F.data.startswith("equipreq_edit_"))
-async def equipment_request_edit(callback: types.CallbackQuery, state):
+async def equipment_request_edit(callback: types.CallbackQuery, state: FSMContext):
     if not await check_admin_callback(callback):
         return
     await safe_answer_callback(callback)
+    await state.clear()
     request_id = int(callback.data.rsplit("_", 1)[1])
 
     async with AsyncSessionLocal() as db:
@@ -213,11 +232,21 @@ async def equipment_request_accept(callback: types.CallbackQuery):
                 reply_markup=equipment_request_admin_status_kb(request.id),
             )
 
-        request = await approve_equipment_request(
-            db,
-            request,
-            admin_tg_user_id=callback.from_user.id,
-        )
+        try:
+            request = await approve_equipment_request(
+                db,
+                request,
+                admin_tg_user_id=callback.from_user.id,
+            )
+        except ValueError:
+            request = await _get_request(db, request_id)
+            if not request:
+                return await _render_not_found(callback)
+            return await edit_or_answer(
+                callback,
+                render_equipment_request_status(request),
+                reply_markup=_review_markup(request),
+            )
 
         dm_error = None
         try:
@@ -254,8 +283,12 @@ async def equipment_request_accept(callback: types.CallbackQuery):
                 message_thread_id=int(equipment_topic_id),
             )
             request = await record_equipment_request_topic_post_result(
-                db, request, ok=True, error=None,
-                chat_id=msg.chat.id, message_id=msg.message_id
+                db,
+                request,
+                ok=True,
+                error=None,
+                chat_id=msg.chat.id,
+                message_id=msg.message_id,
             )
         except Exception as exc:
             equipment_error = str(exc)
@@ -292,11 +325,21 @@ async def equipment_request_decline(callback: types.CallbackQuery):
                 reply_markup=equipment_request_admin_status_kb(request.id),
             )
 
-        request = await decline_equipment_request(
-            db,
-            request,
-            admin_tg_user_id=callback.from_user.id,
-        )
+        try:
+            request = await decline_equipment_request(
+                db,
+                request,
+                admin_tg_user_id=callback.from_user.id,
+            )
+        except ValueError:
+            request = await _get_request(db, request_id)
+            if not request:
+                return await _render_not_found(callback)
+            return await edit_or_answer(
+                callback,
+                render_equipment_request_status(request),
+                reply_markup=_review_markup(request),
+            )
 
         try:
             await callback.bot.send_message(

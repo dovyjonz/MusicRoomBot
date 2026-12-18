@@ -12,9 +12,7 @@ from app.services.config_runtime import get_runtime_config
 async def access_form_kb() -> InlineKeyboardMarkup:
     form_url = await get_runtime_config("access_form_url")
     return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="Open form", url=form_url)]
-        ]
+        inline_keyboard=[[InlineKeyboardButton(text="Open form", url=form_url)]]
     )
 
 
@@ -24,7 +22,15 @@ def day_selection_kb(
     callback_prefix: str = "book_day",
 ) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
-    weekday_labels = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    weekday_labels = [
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday",
+    ]
 
     for idx in available_days:
         rows.append(
@@ -60,9 +66,7 @@ def hour_selection_kb(
         for hour in hours
     ]
     if include_back:
-        rows.append(
-            [InlineKeyboardButton(text="⬅️ Back", callback_data=back_callback)]
-        )
+        rows.append([InlineKeyboardButton(text="⬅️ Back", callback_data=back_callback)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -81,9 +85,7 @@ def booking_success_kb(
                 )
             ]
         )
-    rows.append(
-        [InlineKeyboardButton(text="Add to calendar", url=calendar_link)]
-    )
+    rows.append([InlineKeyboardButton(text="Add to calendar", url=calendar_link)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -154,8 +156,16 @@ def booking_detail_kb(
 def cancel_confirm_kb(booking_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="Yes, cancel", callback_data=f"myb_confirm_cancel_{booking_id}")],
-            [InlineKeyboardButton(text="⬅️ Back", callback_data=f"myb_booking_{booking_id}")],
+            [
+                InlineKeyboardButton(
+                    text="Yes, cancel", callback_data=f"myb_confirm_cancel_{booking_id}"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="⬅️ Back", callback_data=f"myb_booking_{booking_id}"
+                )
+            ],
         ]
     )
 
@@ -163,7 +173,11 @@ def cancel_confirm_kb(booking_id: int) -> InlineKeyboardMarkup:
 def gift_username_prompt_kb(booking_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="⬅️ Back", callback_data=f"myb_booking_{booking_id}")],
+            [
+                InlineKeyboardButton(
+                    text="⬅️ Back", callback_data=f"myb_booking_{booking_id}"
+                )
+            ],
         ]
     )
 
@@ -189,9 +203,7 @@ def gift_offer_response_kb(offer_id: int) -> InlineKeyboardMarkup:
 
 def google_calendar_kb(link: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="Add to calendar", url=link)]
-        ]
+        inline_keyboard=[[InlineKeyboardButton(text="Add to calendar", url=link)]]
     )
 
 
@@ -204,14 +216,22 @@ def club_list_kb(clubs) -> InlineKeyboardMarkup:
     )
 
 
-def club_week_kb(club_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="This week", callback_data=f"club_week_{club_id}_this")],
-            [InlineKeyboardButton(text="Next week", callback_data=f"club_week_{club_id}_next")],
-            [InlineKeyboardButton(text="⬅️ Back", callback_data="club_back")],
-        ]
-    )
+def club_week_kb(club_id: int, *, show_back: bool = True) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            InlineKeyboardButton(
+                text="This week", callback_data=f"club_week_{club_id}_this"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="Next week", callback_data=f"club_week_{club_id}_next"
+            )
+        ],
+    ]
+    if show_back:
+        rows.append([InlineKeyboardButton(text="⬅️ Back", callback_data="club_back")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def club_slots_kb(club_id: int, week_key: str, occurrences) -> InlineKeyboardMarkup:
@@ -225,11 +245,16 @@ def club_slots_kb(club_id: int, week_key: str, occurrences) -> InlineKeyboardMar
                         f"{WEEKDAYS[occurrence.slot.weekday][:3]} "
                         f"{occurrence.slot.hour:02d}:00 - {status}"
                     ),
-                    callback_data=f"club_slot_{club_id}_{week_key}_{occurrence.slot.id}",
+                    callback_data=(
+                        f"club_slot_{club_id}_{week_key}_"
+                        f"{occurrence.target_date.isoformat()}_{occurrence.slot.id}"
+                    ),
                 )
             ]
         )
-    rows.append([InlineKeyboardButton(text="⬅️ Back", callback_data=f"club_view_{club_id}")])
+    rows.append(
+        [InlineKeyboardButton(text="⬅️ Back", callback_data=f"club_view_{club_id}")]
+    )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -237,25 +262,33 @@ def club_slot_detail_kb(
     club_id: int,
     week_key: str,
     slot_id: int,
+    target_date: date,
     *,
     can_cancel: bool,
 ) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     if can_cancel:
-        label = "Cancel next week" if week_key == "next" else "Cancel this week"
         rows.append(
             [
                 InlineKeyboardButton(
-                    text=label,
-                    callback_data=f"club_cancel_{club_id}_{week_key}_{slot_id}",
+                    text="Cancel slot",
+                    callback_data=f"club_cancel_d_{club_id}_{target_date.isoformat()}_{slot_id}",
                 )
             ]
         )
-    rows.append([InlineKeyboardButton(text="⬅️ Back", callback_data=f"club_week_{club_id}_{week_key}")])
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="⬅️ Back", callback_data=f"club_week_{club_id}_{week_key}"
+            )
+        ]
+    )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def remove_booking_day_selection_kb(available_days: Sequence[int | date]) -> InlineKeyboardMarkup:
+def remove_booking_day_selection_kb(
+    available_days: Sequence[int | date],
+) -> InlineKeyboardMarkup:
     weekday_labels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
     rows: list[list[InlineKeyboardButton]] = []
 
@@ -336,7 +369,11 @@ def equipment_request_confirmation_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="Submit", callback_data="equip_submit")],
-            [InlineKeyboardButton(text="Edit details", callback_data="equip_edit_details")],
+            [
+                InlineKeyboardButton(
+                    text="Edit details", callback_data="equip_edit_details"
+                )
+            ],
             [InlineKeyboardButton(text="Cancel", callback_data="equip_cancel")],
         ]
     )
@@ -364,14 +401,24 @@ def equipment_request_hub_kb(
     rows = [
         [
             InlineKeyboardButton(
-                text=f"{request.event_name} · {request.needed_at_text.splitlines()[0].removeprefix('- ')}",
+                text=_equipment_request_button_label(request),
                 callback_data=f"equip_view_{request.id}",
             )
         ]
         for request in requests
     ]
-    rows.append([InlineKeyboardButton(text="Submit new request", callback_data="equip_new")])
+    rows.append(
+        [InlineKeyboardButton(text="Submit new request", callback_data="equip_new")]
+    )
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _equipment_request_button_label(request) -> str:
+    raw_needed = getattr(request, "needed_at_text", None) or ""
+    lines = raw_needed.strip().splitlines()
+    first_line = lines[0].removeprefix("- ").strip() if lines else ""
+    needed = first_line or "No time range"
+    return f"{request.event_name} · {needed}"
 
 
 def equipment_request_detail_kb(
@@ -442,8 +489,16 @@ def equipment_request_range_actions_kb(
 ) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     if has_ranges:
-        rows.append([InlineKeyboardButton(text="Continue", callback_data="equip_ranges_done")])
-    rows.append([InlineKeyboardButton(text="Add another range", callback_data="equip_ranges_add")])
+        rows.append(
+            [InlineKeyboardButton(text="Continue", callback_data="equip_ranges_done")]
+        )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="Add another range", callback_data="equip_ranges_add"
+            )
+        ]
+    )
     if back_callback:
         rows.append([InlineKeyboardButton(text="⬅️ Back", callback_data=back_callback)])
     rows.append([InlineKeyboardButton(text="Cancel", callback_data="equip_cancel")])
@@ -513,6 +568,6 @@ def equipment_request_admin_status_kb(request_id: int) -> InlineKeyboardMarkup:
                     text="Refresh",
                     callback_data=f"equipreq_refresh_{request_id}",
                 )
-            ]
+            ],
         ]
     )

@@ -72,7 +72,8 @@ from app.services.club_service import (
     cancel_club_slot_occurrence,
     delete_admin_weekly_slot,
     is_weekly_reserved_for_date,
-    set_admin_weekly_slot,
+    notify_weekly_slot_bookings_cancelled,
+    reserve_weekly_slot,
 )
 from app.services.config_service import get_working_hours
 from app.services.date_service import (
@@ -128,11 +129,12 @@ def _week_scope_text(target_date: date) -> str:
     return "this week only" if target_date in current_week else "next week only"
 
 
-def _weekly_conflict_dates(weekday_idx: int) -> list[date]:
+def _weekly_conflict_dates(weekday_idx: int, hour: int) -> list[date]:
     return weekly_conflict_dates(
         weekday_idx=weekday_idx,
         current_week_dates=list(get_current_week_dates()),
         today=today_tz(),
+        hour=hour,
     )
 
 
@@ -158,7 +160,10 @@ async def _remove_booking_days_with_bookings(db) -> list[date]:
     weekly_rows = await db.execute(select(WeeklySlot.id, WeeklySlot.weekday))
     for slot_id, weekday in weekly_rows.all():
         for target_date in removable_dates:
-            if target_date.weekday() == weekday and (slot_id, target_date) not in cancelled:
+            if (
+                target_date.weekday() == weekday
+                and (slot_id, target_date) not in cancelled
+            ):
                 dates.add(target_date)
     return sorted(dates)
 
@@ -186,7 +191,9 @@ async def _render_remove_booking_day_picker(
 
 async def _free_admin_booking_hours(db, target_date: date) -> list[int]:
     start_hour, end_hour = await get_working_hours(db, WEEKDAYS[target_date.weekday()])
-    booked_rows = await db.execute(select(Booking.hour).where(Booking.date == target_date))
+    booked_rows = await db.execute(
+        select(Booking.hour).where(Booking.date == target_date)
+    )
     booked_hours = set(booked_rows.scalars().all())
 
     free_hours: list[int] = []
@@ -234,7 +241,9 @@ async def _render_add_booking_day_picker(
     )
 
 
-async def _notify_admin_booking_user(bot, user: User, target_date: date, hour: int) -> None:
+async def _notify_admin_booking_user(
+    bot, user: User, target_date: date, hour: int
+) -> None:
     if not user.tg_user_id:
         return
     with suppress(Exception):
@@ -347,7 +356,9 @@ async def admin_add_booking_username(message: types.Message, state: FSMContext):
 
     async with AsyncSessionLocal() as db:
         user = (
-            await db.execute(select(User).where(func.lower(User.tg_username) == username))
+            await db.execute(
+                select(User).where(func.lower(User.tg_username) == username)
+            )
         ).scalar_one_or_none()
         if user is None:
             return await message.answer(
@@ -437,7 +448,9 @@ async def handle_remove_booking_day(callback: types.CallbackQuery):
         if slot.id in cancelled_slot_ids or slot.hour in booked_hours:
             continue
         display = club_name or slot.group_name
-        label = f"{slot.hour:02d}:00 - {display} (weekly, {_week_scope_text(target_date)})"
+        label = (
+            f"{slot.hour:02d}:00 - {display} (weekly, {_week_scope_text(target_date)})"
+        )
         builder.button(
             text=label,
             callback_data=f"rmbconfirm_w_{slot.id}_{target_date.isoformat()}",
@@ -579,7 +592,9 @@ async def handle_remove_booking_do(callback: types.CallbackQuery):
                 f"{club_name or slot.group_name} (weekly, {_week_scope_text(target_date)})"
             )
             admin_user = (
-                await db.execute(select(User).where(User.tg_user_id == callback.from_user.id))
+                await db.execute(
+                    select(User).where(User.tg_user_id == callback.from_user.id)
+                )
             ).scalar_one_or_none()
             if admin_user is None:
                 return await callback.answer("Admin user not found.", show_alert=True)
@@ -630,7 +645,9 @@ async def list_weekly(message: types.Message):
     lines = ["Weekly reserved slots:"]
     for slot in slots:
         if slot.weekday is not None:
-            lines.append(f"{slot.id}: {WEEKDAYS[slot.weekday]} {slot.hour}:00 - {slot.group_name}")
+            lines.append(
+                f"{slot.id}: {WEEKDAYS[slot.weekday]} {slot.hour}:00 - {slot.group_name}"
+            )
     await message.answer("\n".join(lines))
 
 
@@ -640,10 +657,14 @@ async def remove_weekly(message: types.Message):
         return
     async with AsyncSessionLocal() as db:
         slots = (
-            await db.execute(
-                select(WeeklySlot).order_by(WeeklySlot.weekday, WeeklySlot.hour)
+            (
+                await db.execute(
+                    select(WeeklySlot).order_by(WeeklySlot.weekday, WeeklySlot.hour)
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     if not slots:
         return await message.answer("No weekly slots to remove.")
     await message.answer(
@@ -660,10 +681,14 @@ async def admin_weekly_list(callback: types.CallbackQuery):
     await safe_answer_callback(callback)
     async with AsyncSessionLocal() as db:
         slots = (
-            await db.execute(
-                select(WeeklySlot).order_by(WeeklySlot.weekday, WeeklySlot.hour)
+            (
+                await db.execute(
+                    select(WeeklySlot).order_by(WeeklySlot.weekday, WeeklySlot.hour)
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
 
     if not slots:
         return await edit_or_answer(
@@ -758,7 +783,9 @@ async def admin_weekly_add(callback: types.CallbackQuery, state: FSMContext):
     await edit_or_answer(
         callback,
         weekly_add_pick_weekday_text(),
-        reply_markup=weekday_kb("admin_weekly_pickday", back_data="admin_bookings_weekly"),
+        reply_markup=weekday_kb(
+            "admin_weekly_pickday", back_data="admin_bookings_weekly"
+        ),
         parse_mode=MARKDOWN_PARSE_MODE,
     )
 
@@ -821,7 +848,7 @@ async def admin_weekly_group_input(message: types.Message, state: FSMContext):
                 select(Booking, User)
                 .join(User, User.id == Booking.user_id)
                 .where(
-                    Booking.date.in_(_weekly_conflict_dates(weekday_idx)),
+                    Booking.date.in_(_weekly_conflict_dates(weekday_idx, hour)),
                     Booking.hour == hour,
                 )
                 .order_by(Booking.date)
@@ -870,35 +897,21 @@ async def admin_weekly_confirm(callback: types.CallbackQuery, state: FSMContext)
             parse_mode=MARKDOWN_PARSE_MODE,
         )
 
-    cancelled_count = 0
     async with AsyncSessionLocal() as db:
-        await set_admin_weekly_slot(
+        result = await reserve_weekly_slot(
             db,
             weekday=weekday_idx,
             hour=hour,
             group_name=group_name,
+            club_id=None,
         )
 
-        bookings = (
-            await db.execute(
-                select(Booking)
-                .where(
-                    Booking.date.in_(_weekly_conflict_dates(weekday_idx)),
-                    Booking.hour == hour,
-                )
-                .order_by(Booking.date)
-            )
-        ).scalars().all()
-        for booking in bookings:
-            if await cancel_booking_by_admin(
-                db,
-                booking.id,
-                callback.bot,
-                notify_reason="cancelled by admin because the slot became weekly reserved.",
-            ):
-                cancelled_count += 1
-
     await state.clear()
+    cancelled_count = len(result.cancelled_bookings)
+    await notify_weekly_slot_bookings_cancelled(
+        getattr(callback, "bot", None),
+        result.cancelled_bookings,
+    )
     message = weekly_slot_set_text(weekday_idx, hour, group_name, cancelled_count)
     await edit_or_answer(
         callback,
