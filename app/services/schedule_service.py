@@ -51,8 +51,9 @@ async def get_weekly_slot_map(
     if week_dates:
         cancellation_rows = (
             await db.execute(
-                select(ClubSlotCancellation.weekly_slot_id, ClubSlotCancellation.date)
-                .where(ClubSlotCancellation.date.in_(week_dates))
+                select(
+                    ClubSlotCancellation.weekly_slot_id, ClubSlotCancellation.date
+                ).where(ClubSlotCancellation.date.in_(week_dates))
             )
         ).all()
         cancelled = {
@@ -124,7 +125,10 @@ def render_schedule_text(
 
         any_slots = False
 
-        for hour in hours_by_weekday.get(weekday_idx, ()):
+        hours = set(hours_by_weekday.get(weekday_idx, ()))
+        hours.update(h for d, h in weekly_map if d == weekday_idx)
+        hours.update(h for d, h in booking_map if d == day_date)
+        for hour in sorted(hours):
             hour_str = f"`{hour:02d}:00`"
             weekly_owner = weekly_map.get((weekday_idx, hour))
             booking_owner = booking_map.get((day_date, hour))
@@ -142,3 +146,18 @@ def render_schedule_text(
         lines.append("")
 
     return "\n".join(lines)
+
+
+def schedule_chunks(text: str) -> list[str]:
+    chunks = []
+    while len(text) > 4096:
+        end = text.rfind("\n📅 ", 0, 4097)
+        if end <= 0:
+            end = text.rfind("\n", 0, 4097)
+        if end <= 0:
+            end = 4096
+        chunks.append(text[:end])
+        text = text[end:].lstrip("\n")
+    if text:
+        chunks.append(text)
+    return chunks

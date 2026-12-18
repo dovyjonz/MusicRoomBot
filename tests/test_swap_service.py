@@ -34,12 +34,15 @@ class SwapServiceTests(IsolatedAsyncioTestCase):
             date=date(2026, 3, 28),
             hour=12,
         )
-        receiver_user = SimpleNamespace(tg_user_id=800)
-        giver_user = SimpleNamespace(full_name="Giver", tg_username="giver")
+        receiver_user = SimpleNamespace(allowed=True, banned=False, tg_user_id=800)
+        giver_user = SimpleNamespace(
+            allowed=True, banned=False, full_name="Giver", tg_username="giver"
+        )
         db = AsyncMock()
+        db.scalars.return_value = Mock(
+            all=Mock(return_value=[target_booking, my_booking])
+        )
         db.get.side_effect = [
-            target_booking,
-            my_booking,
             receiver_user,
             giver_user,
         ]
@@ -72,6 +75,7 @@ class SwapServiceTests(IsolatedAsyncioTestCase):
 
     async def test_accept_swap_offer_swaps_booking_owners(self) -> None:
         offer = SimpleNamespace(
+            id=42,
             status="pending",
             giver_user_id=7,
             receiver_user_id=8,
@@ -81,17 +85,24 @@ class SwapServiceTests(IsolatedAsyncioTestCase):
             want_hour=18,
         )
         giver_booking = SimpleNamespace(
+            id=77,
             user_id=7,
             date=date(2026, 3, 28),
             hour=12,
         )
         receiver_booking = SimpleNamespace(
+            id=99,
             user_id=8,
             date=date(2026, 3, 27),
             hour=18,
         )
-        giver_user = SimpleNamespace(tg_user_id=700)
+        giver_user = SimpleNamespace(allowed=True, banned=False, tg_user_id=700)
         db = AsyncMock()
+        gift = SimpleNamespace(status="pending")
+        db.scalars.side_effect = [
+            Mock(all=Mock(return_value=rows))
+            for rows in ([giver_booking, receiver_booking], [gift], [offer])
+        ]
         db.get.return_value = giver_user
         db.execute.side_effect = [
             _ScalarResult(offer),
@@ -109,6 +120,18 @@ class SwapServiceTests(IsolatedAsyncioTestCase):
         self.assertEqual(result.status, "accepted")
         self.assertEqual(giver_booking.user_id, 8)
         self.assertEqual(receiver_booking.user_id, 7)
+        self.assertEqual(gift.status, "cancelled")
+        for b in (giver_booking, receiver_booking):
+            self.assertEqual(b.booking_source, "swapped")
+            self.assertIsNotNone(b.assigned_at)
+            self.assertFalse(b.attendance_verified)
+            self.assertFalse(b.location_prompted)
+            self.assertFalse(b.absence_reported)
+            self.assertIsNone(b.attendance_lat)
+            self.assertIsNone(b.attendance_lon)
+            self.assertIsNone(b.attendance_recorded_at)
+            self.assertIsNone(b.reminded_hourly_at)
+            self.assertIsNone(b.reminded_15_at)
         self.assertEqual(offer.status, "accepted")
         self.assertEqual(result.giver_tg_user_id, 700)
         self.assertEqual(result.giver_new_date, date(2026, 3, 27))
@@ -117,6 +140,7 @@ class SwapServiceTests(IsolatedAsyncioTestCase):
 
     async def test_accept_swap_offer_cancels_when_booking_missing(self) -> None:
         offer = SimpleNamespace(
+            id=42,
             status="pending",
             giver_user_id=7,
             receiver_user_id=8,
@@ -128,8 +152,9 @@ class SwapServiceTests(IsolatedAsyncioTestCase):
         db = AsyncMock()
         db.execute.side_effect = [
             _ScalarResult(offer),
-            _ScalarResult(None),
-            _ScalarResult(None),
+        ]
+        db.scalars.side_effect = [
+            Mock(all=Mock(return_value=rows)) for rows in ([], [], [offer])
         ]
 
         result = await accept_swap_offer(db, 42, receiver_user_id=8)
@@ -152,7 +177,9 @@ class SwapServiceTests(IsolatedAsyncioTestCase):
             hour=12,
         )
         db = AsyncMock()
-        db.get.side_effect = [target_booking, my_booking]
+        db.scalars.return_value = Mock(
+            all=Mock(return_value=[target_booking, my_booking])
+        )
 
         result = await create_swap_offer(db, 99, 77, giver_user_id=999)
 
@@ -162,6 +189,7 @@ class SwapServiceTests(IsolatedAsyncioTestCase):
 
     async def test_accept_swap_offer_rejects_non_receiver(self) -> None:
         offer = SimpleNamespace(
+            id=42,
             status="pending",
             giver_user_id=7,
             receiver_user_id=8,
@@ -171,6 +199,7 @@ class SwapServiceTests(IsolatedAsyncioTestCase):
             want_hour=18,
         )
         db = AsyncMock()
+        db.scalars.return_value = Mock(all=Mock(return_value=[]))
         db.execute.return_value = _ScalarResult(offer)
 
         result = await accept_swap_offer(db, 42, receiver_user_id=999)
@@ -181,6 +210,7 @@ class SwapServiceTests(IsolatedAsyncioTestCase):
 
     async def test_decline_swap_offer_marks_offer_declined(self) -> None:
         offer = SimpleNamespace(
+            id=42,
             status="pending",
             giver_user_id=7,
             receiver_user_id=8,
@@ -189,8 +219,9 @@ class SwapServiceTests(IsolatedAsyncioTestCase):
             want_date=date(2026, 3, 27),
             want_hour=18,
         )
-        giver_user = SimpleNamespace(tg_user_id=700)
+        giver_user = SimpleNamespace(allowed=True, banned=False, tg_user_id=700)
         db = AsyncMock()
+        db.scalars.return_value = Mock(all=Mock(return_value=[]))
         db.execute.return_value = _ScalarResult(offer)
         db.get.return_value = giver_user
 
@@ -205,6 +236,7 @@ class SwapServiceTests(IsolatedAsyncioTestCase):
 
     async def test_decline_swap_offer_rejects_non_receiver(self) -> None:
         offer = SimpleNamespace(
+            id=42,
             status="pending",
             giver_user_id=7,
             receiver_user_id=8,
@@ -214,6 +246,7 @@ class SwapServiceTests(IsolatedAsyncioTestCase):
             want_hour=18,
         )
         db = AsyncMock()
+        db.scalars.return_value = Mock(all=Mock(return_value=[]))
         db.execute.return_value = _ScalarResult(offer)
 
         result = await decline_swap_offer(db, 42, receiver_user_id=999)
@@ -224,6 +257,7 @@ class SwapServiceTests(IsolatedAsyncioTestCase):
 
     async def test_decline_swap_offer_notifies_after_commit(self) -> None:
         offer = SimpleNamespace(
+            id=42,
             status="pending",
             giver_user_id=7,
             receiver_user_id=8,
@@ -232,9 +266,10 @@ class SwapServiceTests(IsolatedAsyncioTestCase):
             want_date=date(2026, 3, 27),
             want_hour=18,
         )
-        giver_user = SimpleNamespace(tg_user_id=700)
+        giver_user = SimpleNamespace(allowed=True, banned=False, tg_user_id=700)
         events: list[str] = []
         db = AsyncMock()
+        db.scalars.return_value = Mock(all=Mock(return_value=[]))
         db.execute.return_value = _ScalarResult(offer)
         db.get.return_value = giver_user
 
@@ -255,3 +290,36 @@ class SwapServiceTests(IsolatedAsyncioTestCase):
 
         self.assertEqual(result.status, "declined")
         self.assertEqual(events, ["commit", "notify"])
+
+    async def test_cross_week_and_access(self):
+        a = SimpleNamespace(id=1, user_id=7, date=date(2099, 1, 5), hour=10)
+        b = SimpleNamespace(id=2, user_id=8, date=date(2099, 1, 12), hour=11)
+        for reason in ("cross_week", "not_allowed"):
+            if reason == "not_allowed":
+                b.date = a.date
+            offer = SimpleNamespace(
+                id=42,
+                status="pending",
+                giver_user_id=7,
+                receiver_user_id=8,
+                give_date=a.date,
+                give_hour=a.hour,
+                want_date=b.date,
+                want_hour=b.hour,
+            )
+            db = AsyncMock()
+            db.get.return_value = SimpleNamespace(allowed=False, banned=True)
+            db.execute.return_value = _ScalarResult(offer)
+            db.scalars.side_effect = [
+                Mock(all=Mock(return_value=rows))
+                for rows in ([a, b], [a, b], [], [offer])
+            ]
+            self.assertEqual(
+                (await create_swap_offer(db, 2, 1, giver_user_id=7)).status, reason
+            )
+            self.assertEqual(
+                (await accept_swap_offer(db, 42, receiver_user_id=8)).status,
+                "unavailable",
+            )
+            self.assertEqual(offer.status, "cancelled")
+            self.assertEqual((a.user_id, b.user_id), (7, 8))

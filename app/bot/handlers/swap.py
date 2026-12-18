@@ -9,7 +9,7 @@ from aiogram.fsm.state import State, StatesGroup
 from sqlalchemy import select
 
 from app.bot.constants.dates import WEEKDAYS
-from app.bot.handlers.booking_guards import require_registered_user
+from app.bot.handlers.booking_guards import require_allowed_user
 from app.bot.keyboards.swap_kb import (
     swap_hour_kb,
     swap_offer_kb,
@@ -52,19 +52,18 @@ def _my_bookings_text(my_bookings: list) -> str:
     return f"*Your bookings:*\n{lines}"
 
 
-
-
 @router.message(Command("swap"))
 async def handle_swap_command(message: types.Message, state: FSMContext):
     now = now_tz()
     async with AsyncSessionLocal() as db:
-        user = await require_registered_user(
+        user = await require_allowed_user(
             message, db, message.from_user.id, use_edit=False
         )
         if not user:
             return
         my_bookings = await _load_upcoming_bookings(db, user.id, now)
 
+    await state.update_data(offer_booking_id=None, swap_target_date=None)
     await state.set_state(SwapStates.waiting_day)
     today = now.date()
     week_dates = [d for d in get_current_week_dates() if d >= today]
@@ -83,17 +82,28 @@ async def handle_swap_start_callback(callback: types.CallbackQuery, state: FSMCo
     now = now_tz()
 
     async with AsyncSessionLocal() as db:
-        user = await require_registered_user(
+        user = await require_allowed_user(
             callback, db, callback.from_user.id, use_edit=True
         )
         if not user:
             return
 
         if callback.data.startswith("myb_swap_"):
-            offer_booking_id = int(callback.data.split("_")[2])
-            await state.update_data(offer_booking_id=offer_booking_id)
+            try:
+                offer_booking_id = int(callback.data.split("_")[2])
+                if not 0 < offer_booking_id <= 2147483647:
+                    raise ValueError
+            except (ValueError, IndexError):
+                return await edit_or_answer(callback, "Invalid or expired swap.")
             offer_b = await db.get(Booking, offer_booking_id)
-            if offer_b:
+            if (
+                offer_b
+                and offer_b.user_id == user.id
+                and slot_start(offer_b.date, offer_b.hour) > now
+            ):
+                await state.update_data(
+                    offer_booking_id=offer_booking_id, swap_target_date=None
+                )
                 offer_line = f"• {_slot_line(offer_b.date, offer_b.hour)}"
                 text = (
                     f"🔄 *Slot Swap*\n\n"
@@ -101,9 +111,11 @@ async def handle_swap_start_callback(callback: types.CallbackQuery, state: FSMCo
                     "Pick a day you want to swap into."
                 )
             else:
-                text = "🔄 *Slot Swap*\n\nPick a day you want to swap into."
+                return await edit_or_answer(
+                    callback, "This booking is no longer available."
+                )
         else:
-            await state.update_data(offer_booking_id=None)
+            await state.update_data(offer_booking_id=None, swap_target_date=None)
             my_bookings = await _load_upcoming_bookings(db, user.id, now)
             text = (
                 f"🔄 *Slot Swap*\n\n{_my_bookings_text(my_bookings)}\n\n"
@@ -125,7 +137,12 @@ async def handle_swap_start_callback(callback: types.CallbackQuery, state: FSMCo
 @router.callback_query(F.data.startswith("swap_day_"))
 async def handle_swap_day_pick(callback: types.CallbackQuery, state: FSMContext):
     await safe_answer_callback(callback)
-    weekday_idx = int(callback.data.split("_")[2])
+    try:
+        weekday_idx = int(callback.data.split("_")[2])
+        if not 0 <= weekday_idx <= 6:
+            raise ValueError
+    except (ValueError, IndexError):
+        return await edit_or_answer(callback, "Invalid or expired swap.")
     target_date = get_current_week_date(weekday_idx)
 
     await state.update_data(swap_target_date=target_date.isoformat())
@@ -136,32 +153,21 @@ async def handle_swap_day_pick(callback: types.CallbackQuery, state: FSMContext)
     offer_booking_id = data.get("offer_booking_id")
 
     async with AsyncSessionLocal() as db:
-        q = (
-            select(Booking.hour)
-            .where(Booking.date == target_date)
-            .where(
-                Booking.user_id
-                != (
-                    select(User.id)
-                    .where(User.tg_user_id == callback.from_user.id)
-                    .scalar_subquery()
-                )
-            )
+        user = await require_allowed_user(
+            callback, db, callback.from_user.id, use_edit=True
+        )
+        if not user:
+            return
+        q = select(Booking.hour).where(
+            Booking.date == target_date, Booking.user_id != user.id
         )
         all_hours = (await db.execute(q)).scalars().all()
-        taken_hours = [
-            h
-            for h in all_hours
-            if slot_start(target_date, h)
-            > now
-        ]
+        taken_hours = [h for h in all_hours if slot_start(target_date, h) > now]
 
         offer_b = await db.get(Booking, offer_booking_id) if offer_booking_id else None
 
     offer_context = (
-        f"\n*Offering:* {_slot_line(offer_b.date, offer_b.hour)}"
-        if offer_b
-        else ""
+        f"\n*Offering:* {_slot_line(offer_b.date, offer_b.hour)}" if offer_b else ""
     )
 
     if not taken_hours:
@@ -169,7 +175,7 @@ async def handle_swap_day_pick(callback: types.CallbackQuery, state: FSMContext)
             callback,
             f"🔄 *Slot Swap*\n\n"
             f"📭 No upcoming bookings on *{WEEKDAYS[weekday_idx]}* to swap with.{offer_context}",
-            reply_markup=None,
+            reply_markup=swap_hour_kb([]),
             parse_mode="Markdown",
         )
 
@@ -185,12 +191,26 @@ async def handle_swap_day_pick(callback: types.CallbackQuery, state: FSMContext)
 @router.callback_query(F.data.startswith("swap_hour_"))
 async def handle_swap_hour_pick(callback: types.CallbackQuery, state: FSMContext):
     await safe_answer_callback(callback)
-    hour = int(callback.data.split("_")[2])
+    try:
+        hour = int(callback.data.split("_")[2])
+        if not 0 <= hour <= 23:
+            raise ValueError
+    except (ValueError, IndexError):
+        return await edit_or_answer(callback, "Invalid or expired swap.")
     data = await state.get_data()
-    target_date_str = data["swap_target_date"]
+    target_date_str = data.get("swap_target_date")
+    if not target_date_str:
+        return await edit_or_answer(
+            callback, "Swap session expired. Send /swap to start again."
+        )
     target_date = datetime.fromisoformat(target_date_str).date()
 
     async with AsyncSessionLocal() as db:
+        me = await require_allowed_user(
+            callback, db, callback.from_user.id, use_edit=True
+        )
+        if not me:
+            return
         # Find the booking we want to swap with
         q = (
             select(Booking, User)
@@ -212,17 +232,6 @@ async def handle_swap_hour_pick(callback: types.CallbackQuery, state: FSMContext
 
     offer_booking_id = data.get("offer_booking_id")
     if offer_booking_id is not None:
-        async with AsyncSessionLocal() as db:
-            me = (
-                await db.execute(
-                    select(User).where(User.tg_user_id == callback.from_user.id)
-                )
-            ).scalar_one_or_none()
-        if me is None:
-            return await edit_or_answer(
-                callback,
-                "Account not found. Please send /start.",
-            )
         return await _do_create_swap_offer(
             callback,
             state,
@@ -232,11 +241,6 @@ async def handle_swap_hour_pick(callback: types.CallbackQuery, state: FSMContext
         )
 
     async with AsyncSessionLocal() as db:
-        me = (
-            await db.execute(
-                select(User).where(User.tg_user_id == callback.from_user.id)
-            )
-        ).scalar_one()
         now = now_tz()
         my_bookings = await _load_upcoming_bookings(db, me.id, now)
 
@@ -276,17 +280,18 @@ async def handle_swap_hour_pick(callback: types.CallbackQuery, state: FSMContext
 
 async def _load_upcoming_bookings(db, user_id: int, now) -> list:
     all_b = (
-        await db.execute(
-            select(Booking)
-            .where(Booking.user_id == user_id)
-            .where(Booking.date >= now.date())
-            .order_by(Booking.date, Booking.hour)
+        (
+            await db.execute(
+                select(Booking)
+                .where(Booking.user_id == user_id)
+                .where(Booking.date >= now.date())
+                .order_by(Booking.date, Booking.hour)
+            )
         )
-    ).scalars().all()
-    return [
-        b for b in all_b
-        if slot_start(b.date, b.hour) > now
-    ]
+        .scalars()
+        .all()
+    )
+    return [b for b in all_b if slot_start(b.date, b.hour) > now]
 
 
 async def _do_create_swap_offer(
@@ -315,12 +320,19 @@ async def _do_create_swap_offer(
                 parse_mode="Markdown",
             )
 
-        if result.receiver_tg_user_id and result.giver_display_name:
+        if result.status != "created":
+            errors = {
+                "already_exists": "This swap request is already pending.",
+                "cross_week": "Both bookings must be in the same week.",
+                "not_allowed": "Both members need room access to swap.",
+            }
+            return await edit_or_answer(callback, errors[result.status])
+        if result.receiver_tg_user_id:
             try:
                 await callback.bot.send_message(
                     result.receiver_tg_user_id,
                     "🔄 *Swap request*\n\n"
-                    f"👤 *From:* {markdown_display(result.giver_display_name)}\n\n"
+                    f"👤 *From:* {markdown_display(result.giver_display_name or 'A member')}\n\n"
                     f"*They want:* {_slot_line(result.want_date, result.want_hour)}\n"
                     f"*They offer:* {_slot_line(result.give_date, result.give_hour)}\n\n"
                     "Accept to swap bookings instantly.",
@@ -346,14 +358,24 @@ async def _do_create_swap_offer(
 async def handle_swap_offer(callback: types.CallbackQuery, state: FSMContext):
     await safe_answer_callback(callback)
     parts = callback.data.split("_")
-    target_booking_id = int(parts[2])
-    my_booking_id = int(parts[3])
+    try:
+        target_booking_id = int(parts[2])
+        if not 0 < target_booking_id <= 2147483647:
+            raise ValueError
+    except (ValueError, IndexError):
+        return await edit_or_answer(callback, "Invalid or expired swap.")
+    try:
+        my_booking_id = int(parts[3])
+        if not 0 < my_booking_id <= 2147483647:
+            raise ValueError
+    except (ValueError, IndexError):
+        return await edit_or_answer(callback, "Invalid or expired swap.")
     async with AsyncSessionLocal() as db:
-        me = (
-            await db.execute(select(User).where(User.tg_user_id == callback.from_user.id))
-        ).scalar_one_or_none()
-    if me is None:
-        return await edit_or_answer(callback, "Account not found. Please send /start.")
+        me = await require_allowed_user(
+            callback, db, callback.from_user.id, use_edit=True
+        )
+    if not me:
+        return
     await _do_create_swap_offer(
         callback,
         state,
@@ -365,18 +387,20 @@ async def handle_swap_offer(callback: types.CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data.startswith("swap_accept_"))
 async def handle_swap_accept(callback: types.CallbackQuery):
-    offer_id = int(callback.data.split("_")[2])
+    await safe_answer_callback(callback)
+    try:
+        offer_id = int(callback.data.split("_")[2])
+        if not 0 < offer_id <= 2147483647:
+            raise ValueError
+    except (ValueError, IndexError):
+        return await edit_or_answer(callback, "Invalid or expired swap.")
 
     async with AsyncSessionLocal() as db:
-        user = (
-            await db.execute(select(User).where(User.tg_user_id == callback.from_user.id))
-        ).scalar_one_or_none()
-        if user is None:
-            await callback.answer("Account not found.", show_alert=True)
-            return await edit_or_answer(
-                callback,
-                "Account not found. Please send /start.",
-            )
+        user = await require_allowed_user(
+            callback, db, callback.from_user.id, use_edit=True
+        )
+        if not user:
+            return
 
         result = await accept_swap_offer(
             db,
@@ -384,7 +408,6 @@ async def handle_swap_accept(callback: types.CallbackQuery):
             receiver_user_id=user.id,
         )
         if result.status == "unavailable":
-            await callback.answer("This offer is no longer valid.", show_alert=True)
             return await edit_or_answer(
                 callback,
                 "🔄 *Swap offer unavailable*\n\n"
@@ -395,7 +418,6 @@ async def handle_swap_accept(callback: types.CallbackQuery):
             )
 
         if result.status == "missing_booking":
-            await callback.answer("One of the bookings was cancelled.", show_alert=True)
             return await edit_or_answer(
                 callback,
                 "🔄 *Swap offer unavailable*\n\n"
@@ -449,18 +471,20 @@ async def handle_swap_accept(callback: types.CallbackQuery):
 
 @router.callback_query(F.data.startswith("swap_decline_"))
 async def handle_swap_decline(callback: types.CallbackQuery):
-    offer_id = int(callback.data.split("_")[2])
+    await safe_answer_callback(callback)
+    try:
+        offer_id = int(callback.data.split("_")[2])
+        if not 0 < offer_id <= 2147483647:
+            raise ValueError
+    except (ValueError, IndexError):
+        return await edit_or_answer(callback, "Invalid or expired swap.")
 
     async with AsyncSessionLocal() as db:
-        user = (
-            await db.execute(select(User).where(User.tg_user_id == callback.from_user.id))
-        ).scalar_one_or_none()
-        if user is None:
-            await callback.answer("Account not found.", show_alert=True)
-            return await edit_or_answer(
-                callback,
-                "Account not found. Please send /start.",
-            )
+        user = await require_allowed_user(
+            callback, db, callback.from_user.id, use_edit=True
+        )
+        if not user:
+            return
 
         async def notify_giver_after_commit(result: DeclinedSwapOffer) -> None:
             if not result.giver_tg_user_id:

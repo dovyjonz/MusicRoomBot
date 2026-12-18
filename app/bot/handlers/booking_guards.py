@@ -2,6 +2,7 @@ from app.bot.keyboards.inline_kb import access_form_kb
 from app.bot.markdown import MARKDOWN_PARSE_MODE
 from app.bot.ui import edit_or_answer
 from app.services.user_service import get_user_by_tg_id
+from app.services.warning_service import format_effective_unban_at
 
 REGISTER_FIRST_TEXT = "Send /start to register first."
 ACCESS_PENDING_TEXT = (
@@ -38,10 +39,20 @@ async def require_allowed_user(
     tg_user_id: int,
     *,
     use_edit: bool,
-    pending_text: str,
+    pending_text: str = ACCESS_PENDING_TEXT,
 ):
     user = await require_registered_user(target, db, tg_user_id, use_edit=use_edit)
     if not user:
+        return None
+    if user.banned:
+        until = (
+            format_effective_unban_at(user.banned_until)
+            if user.banned_until
+            else "Permanent"
+        )
+        await _respond(
+            target, f"Your account is suspended.\nUntil: {until}", use_edit=use_edit
+        )
         return None
     if not user.allowed:
         await _respond(
