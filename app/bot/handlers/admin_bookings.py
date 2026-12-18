@@ -110,9 +110,12 @@ def _booking_next_kb():
 
 
 def _removable_dates() -> list[date]:
+    today = today_tz()
     current_week = list(get_current_week_dates())
     next_week = [week_date + timedelta(days=7) for week_date in current_week]
-    return current_week + next_week
+    return [
+        target_date for target_date in current_week + next_week if target_date >= today
+    ]
 
 
 def _admin_bookable_dates() -> list[date]:
@@ -142,12 +145,15 @@ def _weekly_conflict_dates(weekday_idx: int, hour: int) -> list[date]:
 async def _remove_booking_days_with_bookings(db) -> list[date]:
     removable_dates = _removable_dates()
     booking_rows = await db.execute(
-        select(Booking.date)
+        select(Booking.date, Booking.hour)
         .where(Booking.date.in_(removable_dates))
-        .distinct()
-        .order_by(Booking.date)
+        .order_by(Booking.date, Booking.hour)
     )
-    dates = set(booking_rows.scalars().all())
+    dates = {
+        booking_date
+        for booking_date, hour in booking_rows.all()
+        if is_future_slot(booking_date, hour)
+    }
 
     cancellation_rows = await db.execute(
         select(ClubSlotCancellation.weekly_slot_id, ClubSlotCancellation.date).where(
@@ -428,7 +434,11 @@ async def handle_remove_booking_day(callback: types.CallbackQuery):
             .where(Booking.date == target_date)
             .order_by(Booking.hour)
         )
-        rows = (await db.execute(q)).all()
+        rows = [
+            row
+            for row in (await db.execute(q)).all()
+            if is_future_slot(row[0].date, row[0].hour)
+        ]
         cancelled_rows = await db.execute(
             select(ClubSlotCancellation.weekly_slot_id).where(
                 ClubSlotCancellation.date == target_date
@@ -522,6 +532,10 @@ async def handle_remove_booking_confirm(callback: types.CallbackQuery):
             if not booking_row:
                 return await callback.answer("Booking not found.", show_alert=True)
             booking, user = booking_row
+            if not is_future_slot(booking.date, booking.hour):
+                return await callback.answer(
+                    "Booking has already started.", show_alert=True
+                )
             info = (
                 f"{WEEKDAYS[booking.date.weekday()]} "
                 f"{booking.hour:02d}:00 - "
@@ -541,6 +555,10 @@ async def handle_remove_booking_confirm(callback: types.CallbackQuery):
             if not weekly_row:
                 return await callback.answer("Weekly slot not found.", show_alert=True)
             slot, club_name = weekly_row
+            if not is_future_slot(date.fromisoformat(target_date), slot.hour):
+                return await callback.answer(
+                    "Booking has already started.", show_alert=True
+                )
             info = (
                 f"{WEEKDAYS[slot.weekday]} {slot.hour:02d}:00 - "
                 f"{club_name or slot.group_name} (weekly, "

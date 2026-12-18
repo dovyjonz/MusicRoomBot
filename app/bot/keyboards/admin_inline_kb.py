@@ -473,12 +473,28 @@ def admin_system_kb() -> InlineKeyboardMarkup:
                     text="Recent issues", callback_data="admin_sys_issues"
                 )
             ],
-            [
-                InlineKeyboardButton(
-                    text="Run weekly reset now", callback_data="admin_sys_reset"
-                )
-            ],
+            [InlineKeyboardButton(text="📊 Stats", callback_data="admin_sys_stats")],
             [InlineKeyboardButton(text="⬅️ Back", callback_data="admin_home")],
+        ]
+    )
+
+
+def admin_stats_kb(days: int) -> InlineKeyboardMarkup:
+    def label(option: int) -> str:
+        return f"✓ {option} days" if option == days else f"{option} days"
+
+    return _markup(
+        [
+            [
+                InlineKeyboardButton(text=label(7), callback_data="admin_sys_stats_7"),
+                InlineKeyboardButton(
+                    text=label(30), callback_data="admin_sys_stats_30"
+                ),
+                InlineKeyboardButton(
+                    text=label(90), callback_data="admin_sys_stats_90"
+                ),
+            ],
+            [InlineKeyboardButton(text="⬅️ Back to system", callback_data="admin_sys")],
         ]
     )
 

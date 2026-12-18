@@ -12,7 +12,6 @@ from app.services.booking_service import (
     get_consecutive_slot_option,
     gift_booking_to_username,
     safe_create_booking,
-    weekly_reset,
 )
 
 
@@ -471,20 +470,6 @@ class BookingServiceAsyncTests(IsolatedAsyncioTestCase):
         self.assertIsNone(created)
         self.assertEqual(len(db.executed), 1)
         db.commit.assert_not_awaited()
-
-    async def test_weekly_reset_keeps_todays_bookings(self) -> None:
-        # Sunday 22:00 reset must not delete the 22:00 booking that is just starting.
-        db = _FakeDb([(1,), (2,)], None)
-
-        with patch(
-            "app.services.booking_service.today_tz",
-            return_value=date(2026, 3, 29),
-        ):
-            await weekly_reset(db)
-
-        select_sql = str(db.executed[0].compile(compile_kwargs={"literal_binds": True}))
-        self.assertIn("bookings.date < '2026-03-29'", select_sql)
-        db.commit.assert_awaited_once()
 
     async def test_sunday_rollover(self):
         from app.services.booking_queries import get_visible_user_bookings

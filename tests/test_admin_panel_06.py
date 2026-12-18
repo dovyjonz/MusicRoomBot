@@ -1194,7 +1194,7 @@ class AdminBookingsAndInputsExtraTests(IsolatedAsyncioTestCase):
         db = SimpleNamespace(
             execute=AsyncMock(
                 side_effect=[
-                    SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [])),
+                    SimpleNamespace(all=lambda: []),
                     SimpleNamespace(all=lambda: []),
                     SimpleNamespace(all=lambda: [(10, future_date.weekday(), 18)]),
                 ]
@@ -1267,6 +1267,7 @@ class AdminBookingsAndInputsExtraTests(IsolatedAsyncioTestCase):
             patch.object(
                 admin_bookings, "AsyncSessionLocal", return_value=_session_cm(db)
             ),
+            patch.object(admin_bookings, "is_future_slot", return_value=True),
         ):
             await handle_remove_booking_confirm(callback)
         safe_answer.assert_awaited_once_with(callback)

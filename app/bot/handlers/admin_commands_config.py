@@ -1,5 +1,3 @@
-import logging
-
 from aiogram import Router, types
 from aiogram.filters import Command
 
@@ -10,17 +8,14 @@ from app.bot.handlers.admin_shared import (
     check_admin_and_reply,
 )
 from app.core.database import AsyncSessionLocal
-from app.services.booking_service import weekly_reset
 from app.services.club_service import (
     notify_weekly_slot_bookings_cancelled,
     reserve_weekly_slot,
 )
-from app.services.config_runtime import get_runtime_config
 from app.services.config_service import set_config_value
 from app.services.config_utils import parse_float, parse_int
 
 router = Router()
-log = logging.getLogger(__name__)
 
 
 @router.message(Command("add_weekly"))
@@ -71,41 +66,6 @@ async def cmd_add_weekly(message: types.Message):
             f"\n⚠️ {cancelled_count} conflicting booking(s) found and cancelled."
         )
     await message.answer(result_text)
-
-
-@router.message(Command("reset_weekly_now"))
-async def cmd_reset_weekly_now(message: types.Message):
-    if not await check_admin_and_reply(message):
-        return
-
-    async with AsyncSessionLocal() as db:
-        await weekly_reset(db)
-
-    member_chat_id = await get_runtime_config("member_chat_id")
-    member_topic_id = await get_runtime_config("member_topic_id")
-    text = "Weekly reset completed. Old non-weekly bookings were cleared."
-
-    if member_chat_id:
-        try:
-            if member_topic_id:
-                await message.bot.send_message(
-                    int(member_chat_id),
-                    text,
-                    message_thread_id=int(member_topic_id),
-                )
-            else:
-                await message.bot.send_message(int(member_chat_id), text)
-            await message.answer(
-                "Weekly reset completed. Sent notification to members chat."
-            )
-            return
-        except Exception:
-            log.exception("Failed to notify members chat after weekly reset")
-
-    await message.answer(
-        "Weekly reset completed, but I could not notify the members chat.\n"
-        "Check config: member_chat_id (and optional member_topic_id)."
-    )
 
 
 async def _set_int_config(

@@ -28,7 +28,7 @@ from app.services.booking_queries import (
 from app.services.club_service import is_weekly_reserved_for_date
 from app.services.config_runtime import get_runtime_config
 from app.services.config_service import get_working_hours
-from app.services.time_service import now_tz, slot_start, today_tz
+from app.services.time_service import now_tz, slot_start
 from app.services.user_service import find_user_by_username
 from app.services.warning_service import add_warning
 
@@ -503,6 +503,8 @@ async def cancel_booking_by_admin(
 
     if not booking:
         return False
+    if slot_start(booking.date, booking.hour) <= now_tz():
+        return False
 
     user_id = booking.user_id
     b_date = booking.date
@@ -542,7 +544,7 @@ async def _do_delete_booking(db, booking, bot=None, is_admin_cancel=False) -> bo
     now = now_tz()
     booking_dt = slot_start(b_date, b_hour)
 
-    if booking_dt <= now and not is_admin_cancel:
+    if booking_dt <= now:
         return False
 
     send_warning = not is_admin_cancel and (booking_dt - now) <= timedelta(hours=1)
@@ -637,35 +639,6 @@ async def _do_delete_booking(db, booking, bot=None, is_admin_cancel=False) -> bo
                 )
 
     return True
-
-
-async def weekly_reset(db) -> None:
-    """
-    Deletes non-weekly bookings from previous days.
-
-    Runs on Sunday at 22:00, so today's bookings stay: the 22:00 slot is just
-    starting and still needs its check-in. They go in the next weekly reset.
-    """
-    cutoff_date = today_tz()
-    q = await db.execute(
-        select(Booking.id).where(
-            Booking.is_weekly == False,  # noqa: E712
-            Booking.date < cutoff_date,
-        )
-    )
-    booking_ids = [row[0] for row in q.all()]
-
-    if booking_ids:
-        await db.execute(delete(Booking).where(Booking.id.in_(booking_ids)))
-
-    await db.commit()
-    log.info(
-        "Weekly reset completed",
-        extra={
-            "deleted_bookings": len(booking_ids),
-            "cutoff_date": cutoff_date.isoformat(),
-        },
-    )
 
 
 # -------------------------

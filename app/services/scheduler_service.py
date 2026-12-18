@@ -18,7 +18,6 @@ from app.core.config import TIMEZONE
 from app.core.database import AsyncSessionLocal
 from app.core.metrics import increment, timed
 from app.core.reset_gate import set_reset_in_progress
-from app.services.booking_service import weekly_reset
 from app.services.config_runtime import get_runtime_config
 from app.services.geo_service import process_geo_checks
 from app.services.reminder_service import process_reminders
@@ -36,7 +35,9 @@ def _advisory_lock_key(job_name: str) -> int:
     return int.from_bytes(digest[:8], byteorder="big", signed=True)
 
 
-async def _release_advisory_lock(db: AsyncSession, job_name: str, lock_key: int) -> None:
+async def _release_advisory_lock(
+    db: AsyncSession, job_name: str, lock_key: int
+) -> None:
     """
     The lock is session-level, so it lives as long as the pooled connection.
     If the unlock fails or reports it was not held, drop the connection instead of
@@ -117,11 +118,7 @@ async def weekly_reset_job(bot: Bot | None) -> None:
     async def run() -> None:
         set_reset_in_progress(True)
         try:
-            async with AsyncSessionLocal() as db:
-                await weekly_reset(db)
-        except Exception:
-            log.exception("Weekly reset job failed")
-            raise
+            log.info("Weekly reset gate opened for the new booking week")
         finally:
             set_reset_in_progress(False)
 
@@ -139,7 +136,7 @@ async def weekly_reset_job(bot: Bot | None) -> None:
         member_topic_id = await get_runtime_config("member_topic_id")
 
         if member_chat_id:
-            text = "Weekly reset completed. Old non-weekly bookings were cleared."
+            text = "Weekly reset completed. The new booking week is open."
             try:
                 if member_topic_id:
                     await bot.send_message(
