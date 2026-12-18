@@ -8,12 +8,12 @@ from app.bot.handlers.booking_flow import (
     get_free_hours_for_day,
     get_slot_length_value,
     get_weekly_limit_value,
+    within_working_hours,
 )
 from app.bot.handlers.booking_guards import (
     ACCESS_PENDING_EDIT_TEXT,
     ACCESS_PENDING_TEXT,
     require_allowed_user,
-    require_registered_user,
 )
 from app.bot.handlers.booking_messages import (
     build_booking_success_two_slots_text,
@@ -43,14 +43,14 @@ from app.services.booking_queries import get_user_bookings
 from app.services.booking_queries import (
     is_weekly_reserved_on_date as is_weekly_reserved,
 )
-from app.services.booking_service import safe_create_booking
+from app.services.booking_service import has_user_booking_for_slot, safe_create_booking
 from app.services.calendar_service import get_google_calendar_link
-from app.services.date_service import get_current_week_date
+from app.services.date_service import get_current_week_dates
 from app.services.time_service import now_tz, slot_start
 
 router = Router()
 
-BUSY_TEXT = "⏳ *High load* — try again in a few seconds."
+BUSY_TEXT = "⏳ *High load*. Try again in a few seconds."
 
 
 @router.message(F.text == "🎵 Book a slot")
@@ -68,7 +68,7 @@ async def start_booking(message: types.Message):
     try:
         await acquire_booking_slot()
     except BusyError:
-        return await message.answer(BUSY_TEXT)
+        return await message.answer(BUSY_TEXT, parse_mode="Markdown")
 
     try:
         async with AsyncSessionLocal() as db:
@@ -90,7 +90,7 @@ async def start_booking(message: types.Message):
 async def handle_booking_back_days(callback: types.CallbackQuery):
     await safe_answer_callback(callback)
     async with AsyncSessionLocal() as db:
-        user = await require_registered_user(
+        user = await require_allowed_user(
             callback,
             db,
             callback.from_user.id,
@@ -109,9 +109,18 @@ async def handle_booking_recover_days(callback: types.CallbackQuery):
 @router.callback_query(F.data.startswith("book_day_"))
 async def handle_pick_day(callback: types.CallbackQuery):
     await safe_answer_callback(callback)
-    weekday_idx = int(callback.data.split("_")[2])
-    target_date = get_current_week_date(weekday_idx)
-
+    if is_reset_in_progress():
+        return await edit_or_answer(
+            callback, "Weekly reset in progress. Please try again shortly."
+        )
+    try:
+        _, _, day = callback.data.split("_")
+        weekday_idx = int(day)
+        if not 0 <= weekday_idx <= 6:
+            raise ValueError
+        target_date = get_current_week_dates()[weekday_idx]
+    except (ValueError, IndexError):
+        return await edit_or_answer(callback, "Invalid or expired slot.")
     async with AsyncSessionLocal() as db:
         user = await require_allowed_user(
             callback,
@@ -135,11 +144,23 @@ async def handle_pick_day(callback: types.CallbackQuery):
 async def handle_pick_hour(callback: types.CallbackQuery):
     await safe_answer_callback(callback)
 
-    _, _, weekday_idx_s, date_str, hour_str = callback.data.split("_")
-    weekday_idx = int(weekday_idx_s)
-    hour = int(hour_str)
-    target_date = date.fromisoformat(date_str)
-
+    if is_reset_in_progress():
+        return await edit_or_answer(
+            callback, "Weekly reset in progress. Please try again shortly."
+        )
+    try:
+        _, _, day, date_str, hour_str = callback.data.split("_")
+        weekday_idx = int(day)
+        hour = int(hour_str)
+        target_date = date.fromisoformat(date_str)
+        if (
+            not 0 <= hour <= 23
+            or target_date.weekday() != weekday_idx
+            or target_date not in get_current_week_dates()
+        ):
+            raise ValueError
+    except (ValueError, IndexError):
+        return await edit_or_answer(callback, "Invalid or expired slot.")
     now = now_tz()
     slot_dt = slot_start(target_date, hour)
     if slot_dt <= now:
@@ -166,6 +187,10 @@ async def handle_pick_hour(callback: types.CallbackQuery):
             if not user:
                 return None
 
+            if not await within_working_hours(db, target_date, hour):
+                return await edit_or_answer(
+                    callback, "This slot is outside working hours."
+                )
             if await is_weekly_reserved(db, target_date, hour):
                 return await edit_or_answer(
                     callback,
@@ -174,6 +199,11 @@ async def handle_pick_hour(callback: types.CallbackQuery):
                 )
 
             status, booking = await safe_create_booking(db, user.id, target_date, hour)
+            if status == "blocked":
+                return await edit_or_answer(
+                    callback,
+                    "You can't book right now. Send /start to check your access.",
+                )
             if status == "limit":
                 weekly_limit = await get_weekly_limit_value()
                 bookings = await get_user_bookings(db, user.id)
@@ -227,13 +257,28 @@ async def handle_pick_hour(callback: types.CallbackQuery):
 async def handle_book_consecutive(callback: types.CallbackQuery):
     await safe_answer_callback(callback)
 
-    parts = callback.data.split("_")
-    date_str = parts[2]
-    hour_str = parts[3]
-    target_date = date.fromisoformat(date_str)
-    hour = int(hour_str)
-    prev_date = date.fromisoformat(parts[4]) if len(parts) > 4 else None
-    prev_hour = int(parts[5]) if len(parts) > 5 else None
+    if is_reset_in_progress():
+        return await edit_or_answer(
+            callback, "Weekly reset in progress. Please try again shortly."
+        )
+    try:
+        _, _, date_str, hour_str, *previous = callback.data.split("_")
+        target_date = date.fromisoformat(date_str)
+        hour = int(hour_str)
+        if (
+            not 0 <= hour <= 23
+            or target_date not in get_current_week_dates()
+            or len(previous) not in (0, 2)
+        ):
+            raise ValueError
+        prev_date = date.fromisoformat(previous[0]) if previous else None
+        prev_hour = int(previous[1]) if previous else None
+        if previous and (
+            prev_date != target_date or prev_hour != hour - 1 or hour == 0
+        ):
+            raise ValueError
+    except (ValueError, IndexError):
+        return await edit_or_answer(callback, "Invalid or expired slot.")
     slot_dt = slot_start(target_date, hour)
     if slot_dt <= now_tz():
         return await callback.message.answer(
@@ -243,7 +288,7 @@ async def handle_book_consecutive(callback: types.CallbackQuery):
     try:
         await acquire_booking_slot()
     except BusyError:
-        return await callback.message.answer(BUSY_TEXT)
+        return await callback.message.answer(BUSY_TEXT, parse_mode="Markdown")
 
     try:
         async with AsyncSessionLocal() as db:
@@ -257,6 +302,10 @@ async def handle_book_consecutive(callback: types.CallbackQuery):
             if not user:
                 return None
 
+            if not await within_working_hours(db, target_date, hour):
+                return await edit_or_answer(
+                    callback, "This slot is outside working hours."
+                )
             if await is_weekly_reserved(db, target_date, hour):
                 return await callback.message.answer(
                     f"🔒 *Reserved slot*\n\n⏰ {format_slot_text(target_date, hour)}",
@@ -264,6 +313,11 @@ async def handle_book_consecutive(callback: types.CallbackQuery):
                 )
 
             status, booking = await safe_create_booking(db, user.id, target_date, hour)
+            if status == "blocked":
+                return await edit_or_answer(
+                    callback,
+                    "You can't book right now. Send /start to check your access.",
+                )
             if status == "taken":
                 return await callback.message.answer(
                     (
@@ -286,14 +340,19 @@ async def handle_book_consecutive(callback: types.CallbackQuery):
             name = user.full_name or user.tg_username or "Unknown user"
             await notify_slot_taken(callback.bot, target_date, hour, name)
 
-            if prev_date is not None and prev_hour is not None:
+            if (
+                prev_date is not None
+                and prev_hour is not None
+                and await has_user_booking_for_slot(db, user.id, prev_date, prev_hour)
+            ):
                 slot_length = await get_slot_length_value()
                 link = get_google_calendar_link(
                     prev_date,
                     prev_hour,
                     slot_length_minutes=slot_length * 2,
                 )
-                return await callback.message.edit_text(
+                return await edit_or_answer(
+                    callback,
                     build_booking_success_two_slots_text(
                         format_slot_text(prev_date, prev_hour),
                         format_slot_text(target_date, hour),

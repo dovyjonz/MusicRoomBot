@@ -46,8 +46,8 @@ service, and render the result.
 
 `app/services/` owns business rules:
 
-- `booking_service.py` manages slot availability, booking creation,
-  cancellation, and reset behavior.
+- `booking_service.py` manages slot availability, booking creation, and
+  cancellation.
 - `reminder_service.py` finds upcoming bookings and sends reminders only for the
   first slot in a consecutive chain.
 - `geo_service.py` and `attendance_service.py` handle location verification and

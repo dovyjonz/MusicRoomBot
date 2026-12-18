@@ -41,7 +41,9 @@ class ReminderMarkerPostgresTests(PostgresSchemaTestCase):
                 await db.execute(select(Booking).where(Booking.id == booking_id))
             ).scalar_one()
 
-    async def _tick(self, bot: AsyncMock, now: datetime, reminder_hours: str = "2") -> None:
+    async def _tick(
+        self, bot: AsyncMock, now: datetime, reminder_hours: str = "2"
+    ) -> None:
         with (
             patch("app.services.reminder_service.AsyncSessionLocal", self.sessionmaker),
             patch("app.services.reminder_service.now_tz", return_value=now),
@@ -133,9 +135,16 @@ class GeoPromptCatchUpPostgresTests(PostgresSchemaTestCase):
         with (
             patch("app.services.geo_service.AsyncSessionLocal", self.sessionmaker),
             patch("app.services.geo_service.now_tz", return_value=now),
+            patch("app.services.attendance_service.now_tz", return_value=now),
             patch(
-                "app.services.geo_service.get_runtime_config",
-                new=AsyncMock(return_value="10"),
+                "app.services.attendance_service.get_runtime_config",
+                new=AsyncMock(
+                    side_effect={"late_minutes": "10", "slot_length": "60"}.__getitem__
+                ),
+            ),
+            patch(
+                "app.services.geo_service.notify_warning_outcome",
+                new_callable=AsyncMock,
             ),
         ):
             await process_geo_checks(bot)
@@ -154,10 +163,12 @@ class GeoPromptCatchUpPostgresTests(PostgresSchemaTestCase):
         self.assertEqual(bot.send_message.await_count, 1)
 
         async with self.sessionmaker() as db:
-            prompted = (await db.execute(select(Booking.location_prompted))).scalar_one()
+            prompted = (
+                await db.execute(select(Booking.location_prompted))
+            ).scalar_one()
         self.assertTrue(prompted)
 
-    async def test_no_prompt_after_check_in_window_closed(self) -> None:
+    async def test_expiry_replaces_prompt_after_check_in_window_closed(self) -> None:
         async with self.sessionmaker() as db:
             user = User(tg_user_id=778, tg_username="h", full_name="H", allowed=True)
             db.add(user)
@@ -167,4 +178,10 @@ class GeoPromptCatchUpPostgresTests(PostgresSchemaTestCase):
 
         bot = AsyncMock()
         await self._tick(bot, at(14, 10))
-        bot.send_message.assert_not_awaited()
+        bot.send_message.assert_awaited_once()
+        self.assertIn("Check-in Expired", bot.send_message.await_args.args[1])
+        markup = bot.send_message.await_args.kwargs["reply_markup"]
+        self.assertIsNotNone(markup)
+        self.assertFalse(
+            any(button.request_location for row in markup.keyboard for button in row)
+        )

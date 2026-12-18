@@ -1,6 +1,7 @@
 # app/services/config_service.py
 
-from sqlalchemy import select, update
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.config_model import Config
@@ -33,23 +34,17 @@ async def get_config_values(db: AsyncSession, keys: list[str]) -> dict[str, str]
 
 
 async def set_config_value(db: AsyncSession, key: str, value: str) -> Config:
-    q = await db.execute(select(Config).where(Config.key == key))
-    row = q.scalar_one_or_none()
-    if row:
-        await db.execute(update(Config).where(Config.key == key).values(value=value))
-        await db.commit()
-        _invalidate_runtime_cache(key)
-        q2 = await db.execute(select(Config).where(Config.key == key))
-        return q2.scalar_one()
-    else:
-        conf = Config()
-        conf.key = key
-        conf.value = value
-        db.add(conf)
-        await db.commit()
-        _invalidate_runtime_cache(key)
-        await db.refresh(conf)
-        return conf
+    stmt = (
+        pg_insert(Config)
+        .values(key=key, value=value)
+        .on_conflict_do_update(index_elements=[Config.key], set_={"value": value})
+        .returning(Config)
+    )
+    result = await db.execute(stmt)
+    conf = result.scalar_one()
+    await db.commit()
+    _invalidate_runtime_cache(key)
+    return conf
 
 
 async def get_all_config(db: AsyncSession) -> dict[str, str]:
@@ -64,9 +59,12 @@ def parse_working_hours(value: str | None) -> tuple[int, int]:
 
     try:
         start, end = value.split("-", 1)
-        return int(start), int(end)
+        start_hour, end_hour = int(start), int(end)
     except (TypeError, ValueError):
         return DEFAULT_WORKING_HOURS
+    if not (0 <= start_hour < end_hour <= 24):
+        return DEFAULT_WORKING_HOURS
+    return start_hour, end_hour
 
 
 async def get_working_hours(db: AsyncSession, weekday: str) -> tuple[int, int]:

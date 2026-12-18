@@ -44,9 +44,22 @@ def admin_users_kb() -> InlineKeyboardMarkup:
         [
             [InlineKeyboardButton(text="Find user", callback_data="admin_users_find")],
             [InlineKeyboardButton(text="List users", callback_data="admin_users_list")],
-            [InlineKeyboardButton(text="Unban all users", callback_data="admin_users_unban_all")],
-            [InlineKeyboardButton(text="List warned users", callback_data="admin_users_warn_list")],
-            [InlineKeyboardButton(text="Reset all warnings", callback_data="admin_users_warn_reset_all")],
+            [
+                InlineKeyboardButton(
+                    text="Unban all users", callback_data="admin_users_unban_all"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="List warned users", callback_data="admin_users_warn_list"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Reset all warnings",
+                    callback_data="admin_users_warn_reset_all",
+                )
+            ],
             [InlineKeyboardButton(text="Admins", callback_data="admin_users_admins")],
             [InlineKeyboardButton(text="⬅️ Back", callback_data="admin_home")],
         ]
@@ -56,22 +69,32 @@ def admin_users_kb() -> InlineKeyboardMarkup:
 def admin_admins_kb() -> InlineKeyboardMarkup:
     return _markup(
         [
-            [InlineKeyboardButton(text="List admins", callback_data="admin_users_admins_list")],
-            [InlineKeyboardButton(text="Add admin", callback_data="admin_users_admins_add")],
+            [
+                InlineKeyboardButton(
+                    text="List admins", callback_data="admin_users_admins_list"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Add admin", callback_data="admin_users_admins_add"
+                )
+            ],
             [InlineKeyboardButton(text="⬅️ Back", callback_data="admin_users")],
         ]
     )
 
 
-def admin_user_actions_kb(username: str, *, banned: bool, allowed: bool) -> InlineKeyboardMarkup:
+def admin_user_actions_kb(
+    user_id: int, *, banned: bool, allowed: bool
+) -> InlineKeyboardMarkup:
     rows = [
         [
             InlineKeyboardButton(
                 text="Allow access" if not allowed else "Revoke access",
                 callback_data=(
-                    f"admin_users_allow_direct_{username}"
+                    f"admin_u_act_allow_{user_id}"
                     if not allowed
-                    else f"admin_users_unallow_direct_{username}"
+                    else f"admin_u_act_unallow_{user_id}"
                 ),
             )
         ],
@@ -79,40 +102,40 @@ def admin_user_actions_kb(username: str, *, banned: bool, allowed: bool) -> Inli
             InlineKeyboardButton(
                 text="Ban" if not banned else "Unban",
                 callback_data=(
-                    f"admin_users_ban_direct_{username}"
+                    f"admin_u_act_ban_{user_id}"
                     if not banned
-                    else f"admin_users_unban_direct_{username}"
+                    else f"admin_u_act_unban_{user_id}"
                 ),
             )
         ],
         [
             InlineKeyboardButton(
                 text="Add warning",
-                callback_data=f"admin_warn_add_direct_{username}",
+                callback_data=f"admin_u_warn_add_{user_id}",
             )
         ],
         [
             InlineKeyboardButton(
                 text="Remove warning",
-                callback_data=f"admin_warn_remove_direct_{username}",
+                callback_data=f"admin_u_warn_remove_{user_id}",
             )
         ],
         [
             InlineKeyboardButton(
                 text="Revert warning/ban",
-                callback_data=f"admin_warn_revert_direct_{username}",
+                callback_data=f"admin_u_warn_revert_{user_id}",
             )
         ],
         [
             InlineKeyboardButton(
                 text="Reset warnings",
-                callback_data=f"admin_warn_reset_direct_{username}",
+                callback_data=f"admin_u_warn_reset_{user_id}",
             ),
         ],
         [
             InlineKeyboardButton(
                 text="Delete user",
-                callback_data=f"admin_users_delete_direct_{username}",
+                callback_data=f"admin_u_act_delete_{user_id}",
             )
         ],
         [InlineKeyboardButton(text="⬅️ Back", callback_data="admin_users")],
@@ -132,9 +155,21 @@ def admin_confirm_kb(confirm_data: str, back_data: str) -> InlineKeyboardMarkup:
 def admin_bookings_kb() -> InlineKeyboardMarkup:
     return _markup(
         [
-            [InlineKeyboardButton(text="Add booking", callback_data="admin_bookings_add")],
-            [InlineKeyboardButton(text="Remove booking", callback_data="admin_bookings_remove")],
-            [InlineKeyboardButton(text="Weekly slots", callback_data="admin_bookings_weekly")],
+            [
+                InlineKeyboardButton(
+                    text="Add booking", callback_data="admin_bookings_add"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Remove booking", callback_data="admin_bookings_remove"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Weekly slots", callback_data="admin_bookings_weekly"
+                )
+            ],
             [InlineKeyboardButton(text="⬅️ Back", callback_data="admin_home")],
         ]
     )
@@ -171,16 +206,30 @@ def admin_booking_hour_kb(
         ]
         for hour in hours
     ]
-    rows.append([InlineKeyboardButton(text="⬅️ Back", callback_data="admin_bookings_add")])
+    rows.append(
+        [InlineKeyboardButton(text="⬅️ Back", callback_data="admin_bookings_add")]
+    )
     return _markup(rows)
 
 
 def admin_weekly_kb() -> InlineKeyboardMarkup:
     return _markup(
         [
-            [InlineKeyboardButton(text="List weekly slots", callback_data="admin_weekly_list")],
-            [InlineKeyboardButton(text="Add weekly slot", callback_data="admin_weekly_add")],
-            [InlineKeyboardButton(text="Remove weekly slot", callback_data="admin_weekly_remove")],
+            [
+                InlineKeyboardButton(
+                    text="List weekly slots", callback_data="admin_weekly_list"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Add weekly slot", callback_data="admin_weekly_add"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Remove weekly slot", callback_data="admin_weekly_remove"
+                )
+            ],
             [InlineKeyboardButton(text="⬅️ Back", callback_data="admin_bookings")],
         ]
     )
@@ -198,7 +247,11 @@ def admin_clubs_kb() -> InlineKeyboardMarkup:
 
 def admin_club_list_kb(clubs) -> InlineKeyboardMarkup:
     rows = [
-        [InlineKeyboardButton(text=club.name, callback_data=f"admin_club_view_{club.id}")]
+        [
+            InlineKeyboardButton(
+                text=club.name, callback_data=f"admin_club_view_{club.id}"
+            )
+        ]
         for club in clubs
     ]
     rows.append([InlineKeyboardButton(text="⬅️ Back", callback_data="admin_clubs")])
@@ -208,8 +261,17 @@ def admin_club_list_kb(clubs) -> InlineKeyboardMarkup:
 def admin_club_detail_kb(club_id: int) -> InlineKeyboardMarkup:
     return _markup(
         [
-            [InlineKeyboardButton(text="Add leader", callback_data=f"admin_club_leader_add_{club_id}")],
-            [InlineKeyboardButton(text="Assign weekly slot", callback_data=f"admin_club_slot_add_{club_id}")],
+            [
+                InlineKeyboardButton(
+                    text="Add leader", callback_data=f"admin_club_leader_add_{club_id}"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Assign weekly slot",
+                    callback_data=f"admin_club_slot_add_{club_id}",
+                )
+            ],
             [InlineKeyboardButton(text="⬅️ Back", callback_data="admin_clubs_list")],
         ]
     )
@@ -219,9 +281,7 @@ def weekday_kb(prefix: str, *, back_data: str) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     row: list[InlineKeyboardButton] = []
     for idx, label in enumerate(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]):
-        row.append(
-            InlineKeyboardButton(text=label, callback_data=f"{prefix}_{idx}")
-        )
+        row.append(InlineKeyboardButton(text=label, callback_data=f"{prefix}_{idx}"))
         if len(row) == 3:
             rows.append(row)
             row = []
@@ -240,41 +300,92 @@ def hour_kb(prefix: str, hours: list[int], *, back_data: str) -> InlineKeyboardM
     return _markup(rows)
 
 
-def warning_appeal_review_kb(user_db_id: int) -> InlineKeyboardMarkup:
+def warning_appeal_review_kb(event_id: int) -> InlineKeyboardMarkup:
     return _markup(
         [
-            [InlineKeyboardButton(text="Approve", callback_data=f"warn_appeal_approve_{user_db_id}")],
-            [InlineKeyboardButton(text="Decline", callback_data=f"warn_appeal_decline_{user_db_id}")],
+            [
+                InlineKeyboardButton(
+                    text="Approve", callback_data=f"warn_appeal_approve_ev_{event_id}"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Decline", callback_data=f"warn_appeal_decline_ev_{event_id}"
+                )
+            ],
         ]
     )
 
 
-def warning_revert_kb(user_db_id: int) -> InlineKeyboardMarkup:
+def warning_revert_kb(event_id: int) -> InlineKeyboardMarkup:
     return _markup(
-        [[InlineKeyboardButton(text="Revert", callback_data=f"warn_revert_{user_db_id}")]]
+        [
+            [
+                InlineKeyboardButton(
+                    text="Revert", callback_data=f"warn_revert_ev_{event_id}"
+                )
+            ]
+        ]
     )
 
 
 def admin_config_kb() -> InlineKeyboardMarkup:
     return _markup(
         [
-            [InlineKeyboardButton(text="Weekly limit", callback_data="admin_cfg_weekly_limit")],
-            [InlineKeyboardButton(text="Slot length", callback_data="admin_cfg_slot_length")],
-            [InlineKeyboardButton(text="Reminder hours", callback_data="admin_cfg_reminder_hours")],
-            [InlineKeyboardButton(text="Late minutes", callback_data="admin_cfg_late_minutes")],
-            [InlineKeyboardButton(text="Geo radius", callback_data="admin_cfg_geo_radius")],
-            [InlineKeyboardButton(text="Geo center", callback_data="admin_cfg_geo_center")],
+            [
+                InlineKeyboardButton(
+                    text="Weekly limit", callback_data="admin_cfg_weekly_limit"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Slot length", callback_data="admin_cfg_slot_length"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Reminder hours", callback_data="admin_cfg_reminder_hours"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Late minutes", callback_data="admin_cfg_late_minutes"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Geo radius", callback_data="admin_cfg_geo_radius"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Geo center", callback_data="admin_cfg_geo_center"
+                )
+            ],
             [InlineKeyboardButton(text="Chat IDs", callback_data="admin_cfg_chat_ids")],
             [InlineKeyboardButton(text="Rules", callback_data="admin_cfg_rules")],
-            [InlineKeyboardButton(text="Access form", callback_data="admin_cfg_form_url")],
-            [InlineKeyboardButton(text="Working hours", callback_data="admin_cfg_working_hours")],
+            [
+                InlineKeyboardButton(
+                    text="Access form", callback_data="admin_cfg_form_url"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Working hours", callback_data="admin_cfg_working_hours"
+                )
+            ],
             [InlineKeyboardButton(text="⬅️ Back", callback_data="admin_home")],
         ]
     )
 
 
-def numeric_value_kb(prefix: str, values: list[int], *, back_data: str) -> InlineKeyboardMarkup:
-    rows = [[InlineKeyboardButton(text=str(value), callback_data=f"{prefix}_{value}")] for value in values]
+def numeric_value_kb(
+    prefix: str, values: list[int], *, back_data: str
+) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(text=str(value), callback_data=f"{prefix}_{value}")]
+        for value in values
+    ]
     rows.append([InlineKeyboardButton(text="Custom", callback_data=f"{prefix}_custom")])
     rows.append([InlineKeyboardButton(text="⬅️ Back", callback_data=back_data)])
     return _markup(rows)
@@ -283,12 +394,39 @@ def numeric_value_kb(prefix: str, values: list[int], *, back_data: str) -> Inlin
 def admin_chat_ids_kb() -> InlineKeyboardMarkup:
     return _markup(
         [
-            [InlineKeyboardButton(text="Admin chat ID", callback_data="admin_cfg_chat_admin_chat_id")],
-            [InlineKeyboardButton(text="Warning chat ID", callback_data="admin_cfg_chat_warning_chat_id")],
-            [InlineKeyboardButton(text="Member chat ID", callback_data="admin_cfg_chat_member_chat_id")],
-            [InlineKeyboardButton(text="Member topic ID", callback_data="admin_cfg_chat_member_topic_id")],
-            [InlineKeyboardButton(text="Equipment topic ID", callback_data="admin_cfg_chat_equipment_topic_id")],
-            [InlineKeyboardButton(text="Access chat ID", callback_data="admin_cfg_chat_access_chat_id")],
+            [
+                InlineKeyboardButton(
+                    text="Admin chat ID", callback_data="admin_cfg_chat_admin_chat_id"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Warning chat ID",
+                    callback_data="admin_cfg_chat_warning_chat_id",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Member chat ID", callback_data="admin_cfg_chat_member_chat_id"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Member topic ID",
+                    callback_data="admin_cfg_chat_member_topic_id",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Equipment topic ID",
+                    callback_data="admin_cfg_chat_equipment_topic_id",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Access chat ID", callback_data="admin_cfg_chat_access_chat_id"
+                )
+            ],
             [InlineKeyboardButton(text="⬅️ Back", callback_data="admin_cfg")],
         ]
     )
@@ -325,10 +463,38 @@ def admin_system_kb() -> InlineKeyboardMarkup:
     return _markup(
         [
             [InlineKeyboardButton(text="Status", callback_data="admin_sys_status")],
-            [InlineKeyboardButton(text="Scheduler", callback_data="admin_sys_scheduler")],
-            [InlineKeyboardButton(text="Recent issues", callback_data="admin_sys_issues")],
-            [InlineKeyboardButton(text="Run weekly reset now", callback_data="admin_sys_reset")],
+            [
+                InlineKeyboardButton(
+                    text="Scheduler", callback_data="admin_sys_scheduler"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Recent issues", callback_data="admin_sys_issues"
+                )
+            ],
+            [InlineKeyboardButton(text="📊 Stats", callback_data="admin_sys_stats")],
             [InlineKeyboardButton(text="⬅️ Back", callback_data="admin_home")],
+        ]
+    )
+
+
+def admin_stats_kb(days: int) -> InlineKeyboardMarkup:
+    def label(option: int) -> str:
+        return f"✓ {option} days" if option == days else f"{option} days"
+
+    return _markup(
+        [
+            [
+                InlineKeyboardButton(text=label(7), callback_data="admin_sys_stats_7"),
+                InlineKeyboardButton(
+                    text=label(30), callback_data="admin_sys_stats_30"
+                ),
+                InlineKeyboardButton(
+                    text=label(90), callback_data="admin_sys_stats_90"
+                ),
+            ],
+            [InlineKeyboardButton(text="⬅️ Back to system", callback_data="admin_sys")],
         ]
     )
 
@@ -336,7 +502,11 @@ def admin_system_kb() -> InlineKeyboardMarkup:
 def admin_bulk_kb() -> InlineKeyboardMarkup:
     return _markup(
         [
-            [InlineKeyboardButton(text="Upload members CSV", callback_data="admin_bulk_upload")],
+            [
+                InlineKeyboardButton(
+                    text="Upload members CSV", callback_data="admin_bulk_upload"
+                )
+            ],
             [InlineKeyboardButton(text="⬅️ Back", callback_data="admin_home")],
         ]
     )
@@ -353,5 +523,7 @@ def weekly_list_kb(slots) -> InlineKeyboardMarkup:
                 )
             ]
         )
-    rows.append([InlineKeyboardButton(text="⬅️ Back", callback_data="admin_bookings_weekly")])
+    rows.append(
+        [InlineKeyboardButton(text="⬅️ Back", callback_data="admin_bookings_weekly")]
+    )
     return _markup(rows)

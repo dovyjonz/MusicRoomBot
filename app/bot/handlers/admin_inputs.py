@@ -2,17 +2,21 @@
 import logging
 
 from aiogram import Router, types
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 
 from app.bot.constants.dates import WEEKDAYS
 from app.bot.handlers.admin_shared import (
+    CONFIG_FLOAT_BOUNDS,
+    CONFIG_INT_BOUNDS,
     AdminInputStates,
     canon_username,
     check_admin_and_reply,
-    check_admin_callback,
     find_users_by_full_name,
     get_user_by_username,
     render_user_summary,
+    save_admin_preview,
+    user_display_name,
 )
 from app.bot.handlers.admin_user_messages import find_user_ambiguous_text
 from app.bot.keyboards.admin_inline_kb import (
@@ -25,8 +29,9 @@ from app.bot.keyboards.inline_kb import (
     equipment_request_admin_status_kb,
 )
 from app.bot.markdown import MARKDOWN_PARSE_MODE
-from app.bot.ui import edit_or_answer, safe_answer_callback
 from app.core.database import AsyncSessionLocal
+from app.models.user import User
+from app.services.admin_user_commands import AMBIGUOUS_USERNAME, AmbiguousUsernameError
 from app.services.config_runtime import OPTIONAL_INT_CONFIG_KEYS
 from app.services.config_service import set_config_value
 from app.services.config_utils import is_valid_form_url, parse_float, parse_int
@@ -71,16 +76,24 @@ async def admin_username_input(message: types.Message, state: FSMContext):
         search_text = (message.text or "").strip()
         if not search_text:
             return await message.answer("Send a username or full name.")
+        if search_text.startswith("@") and canon_username(search_text) is None:
+            return await message.answer("Send a valid username like @username.")
         username = canon_username(search_text)
+        if not username:
+            return await message.answer("Send a username or full name.")
     else:
         username = canon_username(message.text or "")
         if not username:
             return await message.answer("Send a valid username like @username.")
-    if username is None:
-        await state.clear()
-        return await message.answer("Send a valid username like @username.")
     async with AsyncSessionLocal() as db:
-        user = await get_user_by_username(db, username)
+        try:
+            user = await get_user_by_username(db, username)
+        except AmbiguousUsernameError:
+            await state.clear()
+            return await message.answer(
+                AMBIGUOUS_USERNAME,
+                reply_markup=admin_back_kb("admin_users"),
+            )
         if action == "admin_add_admin":
             if not user:
                 await state.clear()
@@ -98,7 +111,7 @@ async def admin_username_input(message: types.Message, state: FSMContext):
             return await message.answer(
                 f"Add @{username} as admin?",
                 reply_markup=admin_confirm_kb(
-                    f"admin_users_confirm_addadmin_{username}",
+                    f"admin_u_confirm_addadmin_{user.id}",
                     "admin_users_admins",
                 ),
             )
@@ -130,33 +143,33 @@ async def admin_reason_input(message: types.Message, state: FSMContext):
         return
     data = await state.get_data()
     action = data.get("admin_action")
-    username = data.get("admin_username")
+    user_id = data.get("admin_user_id")
     reason = (message.text or "").strip()
     if reason == "-" or not reason:
         reason = None
-    if not username:
+    if not isinstance(user_id, int):
         await state.clear()
         return await message.answer("Admin action expired.")
     async with AsyncSessionLocal() as db:
-        user = await get_user_by_username(db, username)
-        if not user:
+        user = await db.get(User, user_id)
+        if not user or user.id is None:
             await state.clear()
-            return await message.answer("User not found.", reply_markup=admin_back_kb("admin_users"))
-        if action == "warn_add_reason":
-            if user.id is None:
-                await state.clear()
-                return await message.answer(
-                    "User record is invalid.",
-                    reply_markup=admin_back_kb("admin_users"),
-                )
-            await state.update_data(admin_reason=reason)
             return await message.answer(
-                "Add warning?\n\n"
-                f"User: @{username}\n"
-                f"Reason: {reason or 'Manual admin warning'}",
+                "User not found.", reply_markup=admin_back_kb("admin_users")
+            )
+        if action == "warn_add_reason":
+            reason = reason or "Manual admin warning"
+            confirm_data = await save_admin_preview(
+                state,
+                "admin_u_warn_confirm_add",
+                admin_user_id=user.id,
+                admin_reason=reason,
+            )
+            return await message.answer(
+                f"Add warning?\n\nUser: {user_display_name(user)}\nReason: {reason}",
                 reply_markup=admin_confirm_kb(
-                    "admin_warn_confirm_add_state",
-                    f"admin_users_view_{username}",
+                    confirm_data,
+                    f"admin_u_view_{user.id}",
                 ),
             )
     await state.clear()
@@ -173,8 +186,9 @@ async def admin_custom_value_input(message: types.Message, state: FSMContext):
     key = data.get("admin_config_key")
     value_text = (message.text or "").strip()
     if action == "cfg_custom":
-        if key in {"weekly_limit", "slot_length", "reminder_hours", "late_minutes"}:
-            int_value, err = parse_int(value_text)
+        if key in CONFIG_INT_BOUNDS:
+            minimum, maximum = CONFIG_INT_BOUNDS[key]
+            int_value, err = parse_int(value_text, minimum=minimum, maximum=maximum)
             if err:
                 return await message.answer(f"Invalid value: {err}")
             async with AsyncSessionLocal() as db:
@@ -184,7 +198,8 @@ async def admin_custom_value_input(message: types.Message, state: FSMContext):
                 f"{key} updated to {int_value}.",
                 reply_markup=_config_next_kb(),
             )
-        float_value, err = parse_float(value_text)
+        float_min, float_max = CONFIG_FLOAT_BOUNDS.get(key, (None, None))
+        float_value, err = parse_float(value_text, minimum=float_min, maximum=float_max)
         if err:
             return await message.answer(f"Invalid value: {err}")
         async with AsyncSessionLocal() as db:
@@ -196,7 +211,9 @@ async def admin_custom_value_input(message: types.Message, state: FSMContext):
         )
     if action == "cfg_form_url":
         if not is_valid_form_url(value_text):
-            return await message.answer("Send a full link starting with https:// or http://.")
+            return await message.answer(
+                "Send a full link starting with https:// or http://."
+            )
         async with AsyncSessionLocal() as db:
             await set_config_value(db, "access_form_url", value_text)
         await state.clear()
@@ -231,7 +248,9 @@ async def admin_custom_value_input(message: types.Message, state: FSMContext):
 
 
 @router.message(AdminInputStates.waiting_equipment_request_value)
-async def admin_equipment_request_value_input(message: types.Message, state: FSMContext):
+async def admin_equipment_request_value_input(
+    message: types.Message, state: FSMContext
+):
     if not await check_admin_and_reply(message):
         await state.clear()
         return
@@ -272,7 +291,9 @@ async def admin_equipment_request_value_input(message: types.Message, state: FSM
                 ranges=ranges,
             )
         else:
-            request = await update_equipment_request_field(db, request, field_name, value)
+            request = await update_equipment_request_field(
+                db, request, field_name, value
+            )
 
         if request.review_chat_id is not None and request.review_message_id is not None:
             review_text = (
@@ -285,12 +306,22 @@ async def admin_equipment_request_value_input(message: types.Message, state: FSM
                 if request.status == "submitted"
                 else equipment_request_admin_status_kb(request.id)
             )
-            await message.bot.edit_message_text(
-                review_text,
-                chat_id=request.review_chat_id,
-                message_id=request.review_message_id,
-                reply_markup=review_markup,
-            )
+            try:
+                await message.bot.edit_message_text(
+                    review_text,
+                    chat_id=request.review_chat_id,
+                    message_id=request.review_message_id,
+                    reply_markup=review_markup,
+                )
+            except TelegramBadRequest:
+                log.debug(
+                    "Skipped equipment review message update",
+                    extra={
+                        "equipment_request_id": request.id,
+                        "chat_id": request.review_chat_id,
+                        "message_id": request.review_message_id,
+                    },
+                )
 
         if (
             request.status == "approved"
@@ -328,10 +359,12 @@ async def admin_rules_input(message: types.Message, state: FSMContext):
     new_rules = (message.text or "").strip()
     if not new_rules:
         return await message.answer("Rules text cannot be empty.")
-    await state.update_data(admin_rules_preview=new_rules)
+    confirm_data = await save_admin_preview(
+        state, "admin_cfg_rules_confirm", admin_rules_preview=new_rules
+    )
     await message.answer(
         f"Update rules?\n\nPreview:\n{new_rules}",
-        reply_markup=admin_confirm_kb("admin_cfg_rules_confirm", "admin_cfg"),
+        reply_markup=admin_confirm_kb(confirm_data, "admin_cfg"),
     )
 
 
@@ -377,36 +410,16 @@ async def admin_working_hours_input(message: types.Message, state: FSMContext):
         return await message.answer("Start and end must be integers.")
     if not (0 <= start <= 23 and 1 <= end <= 24 and start < end):
         return await message.answer("Invalid time range. Example: 9-23")
-    await state.update_data(admin_working_start=start, admin_working_end=end)
+    confirm_data = await save_admin_preview(
+        state,
+        "admin_cfg_hours_confirm_state",
+        admin_weekday_idx=weekday_idx,
+        admin_working_start=start,
+        admin_working_end=end,
+    )
     await message.answer(
         "Update working hours?\n\n"
         f"Day: {WEEKDAYS[int(weekday_idx)]}\n"
         f"New value: {start}:00 - {end}:00",
-        reply_markup=admin_confirm_kb("admin_cfg_hours_confirm_state", "admin_cfg"),
-    )
-
-
-@router.callback_query(lambda c: c.data == "admin_cfg_hours_confirm_state")
-async def admin_cfg_hours_confirm_state(callback: types.CallbackQuery, state: FSMContext):
-    if not await check_admin_callback(callback):
-        return
-    await safe_answer_callback(callback)
-    data = await state.get_data()
-    weekday_idx = data.get("admin_weekday_idx")
-    start = data.get("admin_working_start")
-    end = data.get("admin_working_end")
-    if weekday_idx is None or start is None or end is None:
-        await state.clear()
-        return await edit_or_answer(
-            callback,
-            "Working hours update expired.",
-            reply_markup=admin_back_kb("admin_cfg"),
-        )
-    async with AsyncSessionLocal() as db:
-        await set_config_value(db, f"working_hours_{WEEKDAYS[int(weekday_idx)]}", f"{start}-{end}")
-    await state.clear()
-    await edit_or_answer(
-        callback,
-        f"Working hours for {WEEKDAYS[int(weekday_idx)]} updated to {start}:00 - {end}:00",
-        reply_markup=admin_back_kb("admin_cfg"),
+        reply_markup=admin_confirm_kb(confirm_data, "admin_cfg"),
     )

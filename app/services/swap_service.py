@@ -3,12 +3,16 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Literal
 
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import or_, select, tuple_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.booking import Booking
+from app.models.gift_offer import GiftOffer
 from app.models.swap_offer import SwapOffer
 from app.models.user import User
+from app.services.booking_limits import start_and_end_of_week
+from app.services.booking_service import reset_booking_attendance
 from app.services.time_service import now_tz, slot_start
 
 
@@ -29,7 +33,12 @@ class MissingSwapBooking:
     status: Literal["missing_booking"]
 
 
-CreateSwapOfferResult = CreatedSwapOffer | MissingSwapBooking
+@dataclass(frozen=True)
+class RejectedSwapOffer:
+    status: Literal["already_exists", "cross_week", "not_allowed"]
+
+
+CreateSwapOfferResult = CreatedSwapOffer | MissingSwapBooking | RejectedSwapOffer
 
 
 @dataclass(frozen=True)
@@ -73,8 +82,20 @@ async def create_swap_offer(
     *,
     giver_user_id: int,
 ) -> CreateSwapOfferResult:
-    target_b = await db.get(Booking, target_booking_id)
-    my_b = await db.get(Booking, my_booking_id)
+    bookings = {
+        b.id: b
+        for b in (
+            await db.scalars(
+                select(Booking)
+                .where(Booking.id.in_([target_booking_id, my_booking_id]))
+                .order_by(Booking.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).all()
+    }
+    target_b = bookings.get(target_booking_id)
+    my_b = bookings.get(my_booking_id)
 
     if not target_b or not my_b:
         return MissingSwapBooking(status="missing_booking")
@@ -91,6 +112,19 @@ async def create_swap_offer(
     want_date = target_b.date
     want_hour = target_b.hour
 
+    if start_and_end_of_week(give_date) != start_and_end_of_week(want_date):
+        return RejectedSwapOffer("cross_week")
+    receiver_user = await db.get(User, target_b.user_id, populate_existing=True)
+    giver_user = await db.get(User, my_b.user_id, populate_existing=True)
+    if (
+        not receiver_user
+        or not giver_user
+        or receiver_user.banned
+        or giver_user.banned
+        or not receiver_user.allowed
+        or not giver_user.allowed
+    ):
+        return RejectedSwapOffer("not_allowed")
     offer = SwapOffer(
         giver_user_id=my_b.user_id,
         receiver_user_id=target_b.user_id,
@@ -101,11 +135,14 @@ async def create_swap_offer(
         status="pending",
     )
     db.add(offer)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        if "uq_swap_offers_pending_pair" not in str(exc.orig):
+            raise
+        return RejectedSwapOffer("already_exists")
     await db.refresh(offer)
-
-    receiver_user = await db.get(User, target_b.user_id)
-    giver_user = await db.get(User, my_b.user_id)
     giver_display_name = (
         (giver_user.full_name or giver_user.tg_username) if giver_user else None
     )
@@ -122,6 +159,23 @@ async def create_swap_offer(
     )
 
 
+async def _lock_swap_bookings(
+    db: AsyncSession, slots: list[tuple[date, int]]
+) -> dict[tuple[date, int], Booking]:
+    return {
+        (b.date, b.hour): b
+        for b in (
+            await db.scalars(
+                select(Booking)
+                .where(tuple_(Booking.date, Booking.hour).in_(slots))
+                .order_by(Booking.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).all()
+    }
+
+
 async def accept_swap_offer(
     db: AsyncSession,
     offer_id: int,
@@ -130,7 +184,9 @@ async def accept_swap_offer(
 ) -> AcceptSwapOfferResult:
     offer = (
         await db.execute(
-            select(SwapOffer).where(SwapOffer.id == offer_id).with_for_update()
+            select(SwapOffer)
+            .where(SwapOffer.id == offer_id)
+            .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
     if not offer or offer.status != "pending":
@@ -138,37 +194,69 @@ async def accept_swap_offer(
     if offer.receiver_user_id != receiver_user_id:
         return UnavailableSwapOffer(status="unavailable")
 
-    giver_b = (
-        await db.execute(
-            select(Booking).where(
-                Booking.user_id == offer.giver_user_id,
-                Booking.date == offer.give_date,
-                Booking.hour == offer.give_hour,
-            ).with_for_update()
+    slots = [(offer.give_date, offer.give_hour), (offer.want_date, offer.want_hour)]
+    bookings = await _lock_swap_bookings(db, slots)
+    gifts = (
+        await db.scalars(
+            select(GiftOffer)
+            .where(
+                GiftOffer.booking_id.in_([b.id for b in bookings.values()]),
+                GiftOffer.status == "pending",
+            )
+            .order_by(GiftOffer.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
-    ).scalar_one_or_none()
-
-    receiver_b = (
-        await db.execute(
-            select(Booking).where(
-                Booking.user_id == offer.receiver_user_id,
-                Booking.date == offer.want_date,
-                Booking.hour == offer.want_hour,
-            ).with_for_update()
+    ).all()
+    swaps = (
+        await db.scalars(
+            select(SwapOffer)
+            .where(
+                SwapOffer.status == "pending",
+                or_(
+                    tuple_(SwapOffer.give_date, SwapOffer.give_hour).in_(slots),
+                    tuple_(SwapOffer.want_date, SwapOffer.want_hour).in_(slots),
+                ),
+            )
+            .order_by(SwapOffer.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
-    ).scalar_one_or_none()
-
-    if not giver_b or not receiver_b:
-        offer.status = "cancelled"
-        await db.commit()
-        return MissingSwapBooking(status="missing_booking")
-    if not _is_future_slot(giver_b.date, giver_b.hour) or not _is_future_slot(
-        receiver_b.date,
-        receiver_b.hour,
+    ).all()
+    target = next((s for s in swaps if s.id == offer_id), None)
+    if (
+        target is None
+        or target.status != "pending"
+        or target.receiver_user_id != receiver_user_id
+    ):
+        return UnavailableSwapOffer("unavailable")
+    offer = target
+    giver_b, receiver_b = bookings.get(slots[0]), bookings.get(slots[1])
+    if (
+        not giver_b
+        or not receiver_b
+        or giver_b.user_id != offer.giver_user_id
+        or receiver_b.user_id != receiver_user_id
+        or not _is_future_slot(*slots[0])
+        or not _is_future_slot(*slots[1])
     ):
         offer.status = "cancelled"
         await db.commit()
-        return MissingSwapBooking(status="missing_booking")
+        return MissingSwapBooking("missing_booking")
+    giver_user = await db.get(User, giver_b.user_id, populate_existing=True)
+    receiver_user = await db.get(User, receiver_user_id, populate_existing=True)
+    if (
+        start_and_end_of_week(giver_b.date) != start_and_end_of_week(receiver_b.date)
+        or not giver_user
+        or not receiver_user
+        or giver_user.banned
+        or receiver_user.banned
+        or not giver_user.allowed
+        or not receiver_user.allowed
+    ):
+        offer.status = "cancelled"
+        await db.commit()
+        return UnavailableSwapOffer("unavailable")
 
     giver_new_date = receiver_b.date
     giver_new_hour = receiver_b.hour
@@ -180,38 +268,13 @@ async def accept_swap_offer(
     giver_b.user_id = receiver_uid
     receiver_b.user_id = giver_uid
     for swapped in (giver_b, receiver_b):
-        swapped.reminded_hourly_at = None
-        swapped.reminded_15_at = None
-    offer.status = "accepted"
-    await db.execute(
-        update(SwapOffer)
-        .where(SwapOffer.id != offer_id)
-        .where(SwapOffer.status == "pending")
-        .where(
-            or_(
-                and_(
-                    SwapOffer.give_date == offer.give_date,
-                    SwapOffer.give_hour == offer.give_hour,
-                ),
-                and_(
-                    SwapOffer.want_date == offer.give_date,
-                    SwapOffer.want_hour == offer.give_hour,
-                ),
-                and_(
-                    SwapOffer.give_date == offer.want_date,
-                    SwapOffer.give_hour == offer.want_hour,
-                ),
-                and_(
-                    SwapOffer.want_date == offer.want_date,
-                    SwapOffer.want_hour == offer.want_hour,
-                ),
-            )
-        )
-        .values(status="cancelled")
-    )
+        reset_booking_attendance(swapped, "swapped")
+    for gift in gifts:
+        gift.status = "cancelled"
+        gift.responded_at = now_tz()
+    for swap in swaps:
+        swap.status = "accepted" if swap.id == offer_id else "cancelled"
     await db.commit()
-
-    giver_user = await db.get(User, giver_uid)
 
     return AcceptedSwapOffer(
         status="accepted",
@@ -239,7 +302,9 @@ async def decline_swap_offer(
 ) -> DeclineSwapOfferResult:
     offer = (
         await db.execute(
-            select(SwapOffer).where(SwapOffer.id == offer_id).with_for_update()
+            select(SwapOffer)
+            .where(SwapOffer.id == offer_id)
+            .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
     if not offer or offer.status != "pending":
@@ -247,6 +312,23 @@ async def decline_swap_offer(
     if offer.receiver_user_id != receiver_user_id:
         return UnavailableSwapOffer(status="unavailable")
 
+    await _lock_swap_bookings(
+        db, [(offer.give_date, offer.give_hour), (offer.want_date, offer.want_hour)]
+    )
+    offer = (
+        await db.execute(
+            select(SwapOffer)
+            .where(SwapOffer.id == offer_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if (
+        not offer
+        or offer.status != "pending"
+        or offer.receiver_user_id != receiver_user_id
+    ):
+        return UnavailableSwapOffer("unavailable")
     offer.status = "declined"
     give_date = offer.give_date
     give_hour = offer.give_hour

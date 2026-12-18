@@ -10,6 +10,7 @@ from app.models.booking import Booking
 from app.services.config_runtime import get_runtime_config
 
 _BOOKING_LIMIT_LOCK_NAMESPACE = "musicroom:booking-limit"
+_SLOT_LOCK_NAMESPACE = "musicroom:slot"
 
 
 async def weekly_limit_value() -> int:
@@ -32,6 +33,31 @@ def user_week_lock_key(user_id: int, week_start: date) -> int:
     raw = f"{_BOOKING_LIMIT_LOCK_NAMESPACE}:{user_id}:{week_start.isoformat()}"
     digest = hashlib.blake2b(raw.encode("utf-8"), digest_size=8).digest()
     return int.from_bytes(digest, byteorder="big", signed=False) & ((1 << 63) - 1)
+
+
+def slot_lock_key(target_date: date, hour: int) -> int:
+    raw = f"{_SLOT_LOCK_NAMESPACE}:{target_date.isoformat()}:{hour}"
+    digest = hashlib.blake2b(raw.encode("utf-8"), digest_size=8).digest()
+    return int.from_bytes(digest, byteorder="big", signed=False) & ((1 << 63) - 1)
+
+
+async def lock_slot(
+    db: AsyncSession,
+    *,
+    target_date: date,
+    hour: int,
+) -> None:
+    """
+    Serialize member booking creation and weekly-slot reservations per slot.
+
+    Uses the same transaction-scoped advisory lock pattern as the weekly limit
+    lock so callers can safely order locks by (date, hour).
+    """
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(:lock_key)").bindparams(
+            lock_key=slot_lock_key(target_date, hour)
+        )
+    )
 
 
 async def lock_user_week_booking_limit(

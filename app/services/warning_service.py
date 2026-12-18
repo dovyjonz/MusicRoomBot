@@ -2,14 +2,20 @@
 import logging
 from calendar import monthrange
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 
-from sqlalchemy import func, select, update
+from sqlalchemy import or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.booking import Booking
+from app.models.gift_offer import GiftOffer
+from app.models.swap_offer import SwapOffer
 from app.models.user import User
+from app.models.warning_event import WarningEvent
 from app.services.config_runtime import RuntimeConfigValue, get_many
 from app.services.invite_service import send_access_granted_dm
-from app.services.time_service import now_tz
+from app.services.kick_service import kick_from_members_chat
+from app.services.time_service import TZ, now_tz
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +57,8 @@ def _ban_duration_months(ban_count: int) -> int:
 
 def effective_unban_at(banned_until: datetime) -> datetime:
     """Return the next scheduler run that can actually lift this ban."""
+    if banned_until.tzinfo is not None:
+        banned_until = banned_until.astimezone(TZ)
     midnight = datetime.combine(
         banned_until.date(),
         time.min,
@@ -65,7 +73,7 @@ def format_effective_unban_at(banned_until: datetime) -> str:
     return effective_unban_at(banned_until).strftime("%Y-%m-%d 00:00")
 
 
-async def apply_progressive_ban(*, db, user: User, reason: str | None) -> BanResult:
+def apply_progressive_ban(*, user: User, reason: str | None) -> BanResult:
     ban_count = (user.ban_count or 0) + 1
     duration_months = _ban_duration_months(ban_count)
     banned_until = _add_months(now_tz(), duration_months)
@@ -75,8 +83,6 @@ async def apply_progressive_ban(*, db, user: User, reason: str | None) -> BanRes
     user.ban_reason = reason
     user.ban_count = ban_count
     user.banned_until = banned_until
-    db.add(user)
-    await db.commit()
     return BanResult(
         ban_count=ban_count,
         duration_months=duration_months,
@@ -110,6 +116,9 @@ async def notify_manual_ban(
 
 async def unban_expired_users(*, db, bot) -> int:
     now = now_tz()
+    await close_warning_events(
+        db, select(User.id).where(User.banned.is_(True), User.banned_until <= now)
+    )
     users = list(
         (
             await db.execute(
@@ -117,10 +126,14 @@ async def unban_expired_users(*, db, bot) -> int:
                 .where(User.banned.is_(True))
                 .where(User.banned_until.is_not(None))
                 .where(User.banned_until <= now)
+                .order_by(User.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
             )
         ).scalars()
     )
     for user in users:
+        user.warnings = 0
         user.banned = False
         user.ban_reason = None
         user.banned_until = None
@@ -145,64 +158,199 @@ async def unban_expired_users(*, db, bot) -> int:
     return len(users)
 
 
-async def add_warning(
-    *,
-    db,
-    bot,
-    user_id: int,
-    reason: str,
-    appeal_allowed: bool = True,
-) -> int | None:
-    """
-    Atomically add +1 warning to user (by user_id).
-    Auto-bans on MAX_WARNINGS.
-    Sends notifications.
-    Returns new warning count, or None if user not found / already banned.
-    """
-
-    # Load minimal fields first (inside SAME session)
-    user = (
-        await db.execute(select(User).where(User.id == user_id))
-    ).scalar_one_or_none()
-    if not user:
-        return None
-
-    if user.banned:
-        return None  # already banned, no-op
-
-    # ---- Atomic increment (prevents lost updates) ----
-    res = await db.execute(
-        update(User)
-        .where(User.id == user_id)
-        .values(warnings=(func.coalesce(User.warnings, 0) + 1))
-        .returning(
-            User.warnings,
-            User.allowed,
-            User.banned,
-            User.tg_user_id,
-            User.tg_username,
-            User.full_name,
-        )
+async def close_warning_events(db: AsyncSession, user_ids) -> None:
+    """Consume old buttons before clearing a ban or resetting counters."""
+    await db.execute(
+        update(WarningEvent)
+        .where(WarningEvent.user_id.in_(user_ids), WarningEvent.reverted_at.is_(None))
+        .values(reverted_at=now_tz())
     )
-    row = res.first()
-    if not row:
-        return None
 
-    new_warnings = row[0]
-    tg_user_id = row[3]
-    tg_username = row[4]
-    full_name = row[5]
 
-    # ---- Auto-ban if reached limit ----
-    if new_warnings >= MAX_WARNINGS:
-        user = (
-            await db.execute(select(User).where(User.id == user_id))
-        ).scalar_one()
-        ban_result = await apply_progressive_ban(
-            db=db,
-            user=user,
-            reason=f"Reached {MAX_WARNINGS} warnings",
+@dataclass(frozen=True)
+class BanTarget:
+    user: User
+    bookings: list[Booking]
+    swaps: list[SwapOffer]
+
+
+async def lock_ban_target(db: AsyncSession, user_id: int) -> BanTarget | None:
+    """Lock future bookings, their offers and finally the account in canonical order."""
+    now = now_tz()
+    bookings = list(
+        (
+            await db.scalars(
+                select(Booking)
+                .where(
+                    Booking.user_id == user_id,
+                    or_(
+                        Booking.date > now.date(),
+                        (Booking.date == now.date()) & (Booking.hour > now.hour),
+                    ),
+                )
+                .order_by(Booking.id)
+                .with_for_update()
+            )
+        ).all()
+    )
+    if bookings:
+        await db.execute(
+            select(GiftOffer.id)
+            .where(GiftOffer.booking_id.in_([b.id for b in bookings]))
+            .order_by(GiftOffer.id)
+            .with_for_update()
         )
+    swaps = list(
+        (
+            await db.scalars(
+                select(SwapOffer)
+                .where(
+                    SwapOffer.status == "pending",
+                    or_(
+                        SwapOffer.giver_user_id == user_id,
+                        SwapOffer.receiver_user_id == user_id,
+                    ),
+                )
+                .order_by(SwapOffer.id)
+                .with_for_update()
+            )
+        ).all()
+    )
+    user = await db.get(User, user_id, with_for_update=True, populate_existing=True)
+    if user is None:
+        return None
+    # A booking committed between the first select and the user lock (it held a
+    # share lock on the user) is swept here so a ban never leaves it behind.
+    bookings += (
+        await db.scalars(
+            select(Booking)
+            .where(
+                Booking.user_id == user_id,
+                Booking.id.not_in([b.id for b in bookings]),
+                or_(
+                    Booking.date > now.date(),
+                    (Booking.date == now.date()) & (Booking.hour > now.hour),
+                ),
+            )
+            .order_by(Booking.id)
+            .with_for_update()
+        )
+    ).all()
+    return BanTarget(user, bookings, swaps)
+
+
+async def ban_in_tx(
+    db: AsyncSession, target: BanTarget, reason: str | None
+) -> BanResult:
+    """Apply a progressive ban to a locked, unbanned account without committing."""
+    for booking in target.bookings:
+        await db.delete(booking)
+    for swap in target.swaps:
+        swap.status = "cancelled"
+    return apply_progressive_ban(user=target.user, reason=reason)
+
+
+async def notify_ban_effects(
+    bot, tg_user_id: int | None, slots: list[tuple[date, int]]
+) -> None:
+    if tg_user_id:
+        await kick_from_members_chat(bot, tg_user_id)
+    if not slots:
+        return
+    from app.bot.flash_book_store import register
+    from app.bot.keyboards.inline_kb import flash_book_kb
+
+    config = await get_many(["member_chat_id", "member_topic_id"])
+    chat = config["member_chat_id"]
+    topic = config["member_topic_id"]
+    if not chat:
+        return
+    for day, hour in slots:
+        try:
+            sent = await bot.send_message(
+                chat,
+                f"🎵 Slot available: {day}, {hour:02d}:00",
+                message_thread_id=topic or None,
+                reply_markup=flash_book_kb(day, hour),
+            )
+            register(
+                day, hour, int(chat), sent.message_id, int(topic) if topic else None
+            )
+        except Exception:
+            log.exception("Failed to announce freed slot")
+
+
+@dataclass(frozen=True)
+class WarningOutcome:
+    event_id: int
+    user_id: int
+    tg_user_id: int | None
+    tg_username: str | None
+    full_name: str | None
+    warnings: int
+    reason: str
+    appeal_allowed: bool
+    ban_result: BanResult | None
+    slots: list[tuple[date, int]]
+
+
+async def record_warning_in_tx(
+    db: AsyncSession, *, user_id: int, reason: str, appeal_allowed: bool = True
+) -> WarningOutcome | None:
+    """Flush one warning and possible ban. Caller commits, then notifies. None means no change."""
+    target = await lock_ban_target(db, user_id)
+    if not target or target.user.banned:
+        return None
+    user = target.user
+    user.warnings = (user.warnings or 0) + 1
+    ban = None
+    if user.warnings >= MAX_WARNINGS:
+        ban = await ban_in_tx(db, target, f"Reached {MAX_WARNINGS} warnings")
+    event = WarningEvent(
+        user_id=user.id, reason=reason, triggered_auto_ban=ban is not None
+    )
+    db.add(event)
+    await db.flush()
+    return WarningOutcome(
+        event.id,
+        user.id,
+        user.tg_user_id,
+        user.tg_username,
+        user.full_name,
+        user.warnings,
+        reason,
+        appeal_allowed,
+        ban,
+        [(b.date, b.hour) for b in target.bookings] if ban else [],
+    )
+
+
+async def add_warning(
+    *, db, bot, user_id: int, reason: str, appeal_allowed: bool = True
+) -> int | None:
+    """Commit a warning and return its count, or None for a missing or banned user."""
+    outcome = await record_warning_in_tx(
+        db, user_id=user_id, reason=reason, appeal_allowed=appeal_allowed
+    )
+    await db.commit()
+    await notify_warning_outcome(bot, outcome)
+    return outcome.warnings if outcome else None
+
+
+async def notify_warning_outcome(bot, outcome: WarningOutcome | None) -> None:
+    """Deliver the immutable warning details after the caller commits."""
+    if outcome is None:
+        return
+    user_id = outcome.user_id
+    tg_user_id = outcome.tg_user_id
+    tg_username = outcome.tg_username
+    full_name = outcome.full_name
+    new_warnings = outcome.warnings
+    reason = outcome.reason
+    appeal_allowed = outcome.appeal_allowed
+    ban_result = outcome.ban_result
+    if ban_result:
+        await notify_ban_effects(bot, tg_user_id, outcome.slots)
         log.warning(
             "User auto-banned after warnings limit",
             extra={
@@ -224,7 +372,9 @@ async def add_warning(
                 if appeal_allowed:
                     from app.bot.keyboards.inline_kb import warning_appeal_kb
 
-                    reply_markup = warning_appeal_kb(user_id, text="Appeal ban")
+                    reply_markup = warning_appeal_kb(
+                        outcome.event_id, text="Appeal ban"
+                    )
 
                 await bot.send_message(
                     tg_user_id,
@@ -256,7 +406,7 @@ async def add_warning(
                     f"Reason: Reached {MAX_WARNINGS} warnings\n"
                     f"Ban: #{ban_result.ban_count}, {ban_result.duration_months} month(s)\n"
                     f"Until: {format_effective_unban_at(ban_result.banned_until)}",
-                    reply_markup=warning_revert_kb(user_id),
+                    reply_markup=warning_revert_kb(outcome.event_id),
                 )
             except Exception:
                 log.exception(
@@ -264,10 +414,7 @@ async def add_warning(
                     extra={"user_id": user_id},
                 )
 
-        return new_warnings
-
-    # Normal case: just commit warning increment
-    await db.commit()  # commit before any network I/O
+        return
     log.info(
         "Warning issued",
         extra={
@@ -288,7 +435,7 @@ async def add_warning(
             if appeal_allowed:
                 from app.bot.keyboards.inline_kb import warning_appeal_kb
 
-                reply_markup = warning_appeal_kb(user_id)
+                reply_markup = warning_appeal_kb(outcome.event_id)
                 appeal_text = "\nIf this is a mistake, tap Appeal warning."
 
             await bot.send_message(
@@ -316,7 +463,7 @@ async def add_warning(
                 f"User: {display}\n"
                 f"Warnings: {new_warnings}/{MAX_WARNINGS}\n"
                 f"Reason: {reason}",
-                reply_markup=warning_revert_kb(user_id),
+                reply_markup=warning_revert_kb(outcome.event_id),
             )
         except Exception:
             log.exception(
@@ -324,33 +471,11 @@ async def add_warning(
                 extra={"user_id": user_id},
             )
 
-    return new_warnings
 
-
-async def approve_warning_appeal(*, db, bot, user_db_id: int) -> bool:
-    """
-    Removes one warning from the user. If they were banned, also unbans and
-    sends an invite link. Returns False if user not found.
-    """
-    result = await revert_latest_warning(
-        db=db,
-        bot=bot,
-        user_db_id=user_db_id,
-        decrement_ban_count=False,
-        user_notice="appeal",
+async def approve_warning_appeal(db, bot, event_id: int) -> bool:
+    return (
+        await revert_warning_event(db, bot, event_id, user_notice="appeal") is not None
     )
-    if result is None:
-        return False
-
-    log.info(
-        "Warning appeal approved",
-        extra={
-            "user_id": user_db_id,
-            "warnings": result.warnings,
-            "was_banned": result.was_banned,
-        },
-    )
-    return True
 
 
 async def revert_latest_warning(
@@ -361,18 +486,53 @@ async def revert_latest_warning(
     decrement_ban_count: bool = True,
     user_notice: str = "revert",
 ) -> WarningRevertResult | None:
-    """
-    Removes one warning from the user. If they were banned, also unbans and
-    restores access. When decrement_ban_count is true, also compensates the
-    progressive ban counter for an auto-ban caused by the reverted warning.
-    """
-    user = (
-        await db.execute(select(User).where(User.id == user_db_id))
-    ).scalar_one_or_none()
+    """Admin panel operation on the latest open event."""
+    event_id = await db.scalar(
+        select(WarningEvent.id)
+        .where(WarningEvent.user_id == user_db_id, WarningEvent.reverted_at.is_(None))
+        .order_by(WarningEvent.id.desc())
+        .limit(1)
+    )
+    if event_id is None:
+        return None
+    return await revert_warning_event(db, bot, event_id, user_notice=user_notice)
+
+
+async def _open_event(db: AsyncSession, event_id: int) -> WarningEvent | None:
+    return await db.scalar(
+        select(WarningEvent)
+        .where(WarningEvent.id == event_id, WarningEvent.reverted_at.is_(None))
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+async def decline_warning_appeal(db: AsyncSession, event_id: int) -> User | None:
+    """Consume the decision token without changing the warning or ban."""
+    event = await _open_event(db, event_id)
+    if not event:
+        return None
+    user = await db.get(User, event.user_id)
+    event.reverted_at = now_tz()
+    await db.commit()
+    return user
+
+
+async def revert_warning_event(
+    db: AsyncSession, bot, event_id: int, *, user_notice: str = "revert"
+) -> WarningRevertResult | None:
+    """Consume one event and undo only the ban caused by that warning."""
+    event = await _open_event(db, event_id)
+    if not event:
+        return None
+    user_db_id = event.user_id
+    user = await db.get(
+        User, event.user_id, with_for_update=True, populate_existing=True
+    )
     if not user:
         return None
-
-    was_banned = bool(user.banned)
+    event.reverted_at = now_tz()
+    was_banned = event.triggered_auto_ban and user.banned
     new_warnings = max(0, (user.warnings or 0) - 1)
     new_ban_count = user.ban_count or 0
 
@@ -382,9 +542,8 @@ async def revert_latest_warning(
         user.allowed = True
         user.ban_reason = None
         user.banned_until = None
-        if decrement_ban_count:
-            new_ban_count = max(0, new_ban_count - 1)
-            user.ban_count = new_ban_count
+        new_ban_count = max(0, new_ban_count - 1)
+        user.ban_count = new_ban_count
 
     db.add(user)
     await db.commit()
@@ -395,7 +554,6 @@ async def revert_latest_warning(
             "warnings": new_warnings,
             "was_banned": was_banned,
             "ban_count": new_ban_count,
-            "decrement_ban_count": decrement_ban_count,
         },
     )
 
@@ -436,6 +594,7 @@ async def revert_latest_warning(
         ban_count=new_ban_count,
     )
 
+
 async def remove_warning(*, db, user_id: int) -> int | None:
     """
     Removes exactly ONE warning from a user (min = 0).
@@ -452,14 +611,24 @@ async def remove_warning(*, db, user_id: int) -> int | None:
     if not user.warnings or user.warnings <= 0:
         return 0
 
+    event = await db.scalar(
+        select(WarningEvent)
+        .where(WarningEvent.user_id == user_id, WarningEvent.reverted_at.is_(None))
+        .order_by(WarningEvent.id.desc())
+        .limit(1)
+        .with_for_update()
+    )
     res = await db.execute(
         update(User)
         .where(User.id == user_id)
+        .where(User.warnings > 0)
         .values(warnings=User.warnings - 1)
         .returning(User.warnings)
     )
 
     row = res.first()
+    if row and event:
+        event.reverted_at = now_tz()
     await db.commit()
 
     return row[0] if row else 0
@@ -473,6 +642,7 @@ async def reset_user_warnings(*, db, user_id: int) -> int | None:
     if not user:
         return None
 
+    await close_warning_events(db, [user_id])
     old_warnings = user.warnings or 0
     user.warnings = 0
     db.add(user)
@@ -482,11 +652,9 @@ async def reset_user_warnings(*, db, user_id: int) -> int | None:
 
 async def reset_all_warnings(*, db) -> int:
     """Reset warning counts for all users that currently have warnings."""
+    await close_warning_events(db, select(User.id).where(User.warnings > 0))
     res = await db.execute(
-        update(User)
-        .where(User.warnings > 0)
-        .values(warnings=0)
-        .returning(User.id)
+        update(User).where(User.warnings > 0).values(warnings=0).returning(User.id)
     )
     count = len(res.fetchall())
     await db.commit()
@@ -495,10 +663,11 @@ async def reset_all_warnings(*, db) -> int:
 
 async def unban_all_users(*, db) -> int:
     """Clear bans for all banned users without restoring access."""
+    await close_warning_events(db, select(User.id).where(User.banned.is_(True)))
     res = await db.execute(
         update(User)
         .where(User.banned.is_(True))
-        .values(banned=False, ban_reason=None, banned_until=None)
+        .values(warnings=0, banned=False, ban_reason=None, banned_until=None)
         .returning(User.id)
     )
     count = len(res.fetchall())

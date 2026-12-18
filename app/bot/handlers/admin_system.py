@@ -4,14 +4,13 @@ from aiogram import F, Router, types
 from app.bot.handlers.admin_shared import check_admin_callback
 from app.bot.keyboards.admin_inline_kb import (
     admin_back_kb,
-    admin_confirm_kb,
-    admin_next_actions_kb,
+    admin_stats_kb,
 )
 from app.bot.ui import edit_or_answer, safe_answer_callback
 from app.core.database import AsyncSessionLocal
 from app.core.logging import format_recent_issues
-from app.services.booking_service import weekly_reset
 from app.services.scheduler_service import get_scheduler_jobs
+from app.services.stats_service import format_room_stats, get_room_stats
 from app.services.system_status import collect_system_status
 from app.services.time_service import now_tz
 
@@ -45,17 +44,6 @@ def _format_metrics(status) -> list[str]:
     return lines
 
 
-def _system_next_kb():
-    return admin_next_actions_kb(
-        [
-            ("Status", "admin_sys_status"),
-            ("Scheduler", "admin_sys_scheduler"),
-        ],
-        back_data="admin_sys",
-        back_text="⬅️ Back to system",
-    )
-
-
 @router.callback_query(F.data == "admin_sys_status")
 async def admin_system_status(callback: types.CallbackQuery):
     if not await check_admin_callback(callback):
@@ -63,9 +51,10 @@ async def admin_system_status(callback: types.CallbackQuery):
     await safe_answer_callback(callback)
     status = await collect_system_status()
     config = status.get("config", {})
+    timezone = status.get("timezone", "")
     text = (
         "System status\n\n"
-        f"Time now ({config.get('TIMEZONE', '')}): {now_tz().strftime('%Y-%m-%d %H:%M:%S')}\n"
+        f"Time now ({timezone}): {now_tz().strftime('%Y-%m-%d %H:%M:%S')}\n"
         f"Total users: {status.get('total_users')}\n"
         f"Allowed users: {status.get('allowed_users')}\n"
         f"Week bookings: {status.get('week_bookings')}\n"
@@ -113,27 +102,26 @@ async def admin_system_issues(callback: types.CallbackQuery):
     )
 
 
-@router.callback_query(F.data == "admin_sys_reset")
-async def admin_system_reset_prompt(callback: types.CallbackQuery):
+@router.callback_query(F.data == "admin_sys_stats")
+@router.callback_query(F.data.startswith("admin_sys_stats_"))
+async def admin_system_stats(callback: types.CallbackQuery):
     if not await check_admin_callback(callback):
         return
     await safe_answer_callback(callback)
-    return await edit_or_answer(
-        callback,
-        "Run weekly reset now?\n\nThis clears old non-weekly bookings.",
-        reply_markup=admin_confirm_kb("admin_sys_reset_confirm", "admin_sys"),
-    )
-
-
-@router.callback_query(F.data == "admin_sys_reset_confirm")
-async def admin_system_reset_confirm(callback: types.CallbackQuery):
-    if not await check_admin_callback(callback):
-        return
-    await safe_answer_callback(callback)
+    days = 7
+    if callback.data and callback.data.startswith("admin_sys_stats_"):
+        suffix = callback.data.rsplit("_", 1)[-1]
+        try:
+            parsed = int(suffix)
+        except ValueError:
+            parsed = 7
+        if parsed in {7, 30, 90}:
+            days = parsed
     async with AsyncSessionLocal() as db:
-        await weekly_reset(db)
+        stats = await get_room_stats(db, days=days)
     return await edit_or_answer(
         callback,
-        "Weekly reset completed.",
-        reply_markup=_system_next_kb(),
+        format_room_stats(stats),
+        reply_markup=admin_stats_kb(days),
+        parse_mode="HTML",
     )

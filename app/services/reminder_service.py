@@ -97,13 +97,14 @@ async def process_reminders(bot: Bot) -> None:
     except Exception:
         reminder_hours_i = 0
 
-    await _send_due_reminders(
-        bot,
-        now,
-        is_15_min=False,
-        offset=timedelta(hours=reminder_hours_i),
-        grace=HOURLY_REMINDER_GRACE,
-    )
+    if reminder_hours_i > 0:
+        await _send_due_reminders(
+            bot,
+            now,
+            is_15_min=False,
+            offset=timedelta(hours=reminder_hours_i),
+            grace=HOURLY_REMINDER_GRACE,
+        )
     await _send_due_reminders(
         bot,
         now,
@@ -208,12 +209,7 @@ async def _send_due_reminders(
             title = "🔔 *Session reminder*"
             footer = "Send your location at the start time to confirm attendance."
 
-        text = (
-            f"{title}\n\n"
-            f"⏰ *Time:* {times_str}\n"
-            f"📅 *Day:* {weekday}\n\n"
-            f"{footer}"
-        )
+        text = f"{title}\n\n⏰ *Time:* {times_str}\n📅 *Day:* {weekday}\n\n{footer}"
 
         try:
             await bot.send_message(user.tg_user_id, text, parse_mode="Markdown")

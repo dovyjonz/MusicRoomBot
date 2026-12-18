@@ -18,7 +18,9 @@ class AdminInlineKeyboardTests(TestCase):
         keyboard = admin_chat_ids_kb()
 
         texts = [button.text for row in keyboard.inline_keyboard for button in row]
-        callback_data = [button.callback_data for row in keyboard.inline_keyboard for button in row]
+        callback_data = [
+            button.callback_data for row in keyboard.inline_keyboard for button in row
+        ]
 
         self.assertIn("Equipment topic ID", texts)
         self.assertIn("admin_cfg_chat_equipment_topic_id", callback_data)
@@ -50,7 +52,9 @@ class AdminInlineKeyboardTests(TestCase):
         keyboard = working_hours_value_kb(4)
 
         texts = [button.text for row in keyboard.inline_keyboard for button in row]
-        callback_data = [button.callback_data for row in keyboard.inline_keyboard for button in row]
+        callback_data = [
+            button.callback_data for row in keyboard.inline_keyboard for button in row
+        ]
 
         self.assertEqual(
             texts,
@@ -148,31 +152,33 @@ class AdminInlineKeyboardTests(TestCase):
             [(button.text, button.callback_data) for button in buttons],
         )
 
-    def test_admin_user_actions_keyboard_exposes_username_scoped_warning_actions(self) -> None:
-        keyboard = admin_user_actions_kb("jane", banned=False, allowed=True)
+    def test_admin_user_actions_keyboard_exposes_id_scoped_warning_actions(
+        self,
+    ) -> None:
+        keyboard = admin_user_actions_kb(7, banned=False, allowed=True)
 
         buttons = [button for row in keyboard.inline_keyboard for button in row]
 
         self.assertEqual(
             [
-                ("Revoke access", "admin_users_unallow_direct_jane"),
-                ("Ban", "admin_users_ban_direct_jane"),
-                ("Add warning", "admin_warn_add_direct_jane"),
-                ("Remove warning", "admin_warn_remove_direct_jane"),
-                ("Revert warning/ban", "admin_warn_revert_direct_jane"),
-                ("Reset warnings", "admin_warn_reset_direct_jane"),
-                ("Delete user", "admin_users_delete_direct_jane"),
+                ("Revoke access", "admin_u_act_unallow_7"),
+                ("Ban", "admin_u_act_ban_7"),
+                ("Add warning", "admin_u_warn_add_7"),
+                ("Remove warning", "admin_u_warn_remove_7"),
+                ("Revert warning/ban", "admin_u_warn_revert_7"),
+                ("Reset warnings", "admin_u_warn_reset_7"),
+                ("Delete user", "admin_u_act_delete_7"),
                 ("⬅️ Back", "admin_users"),
             ],
             [(button.text, button.callback_data) for button in buttons],
         )
 
-    def test_warning_revert_keyboard_targets_user(self) -> None:
+    def test_warning_revert_keyboard_targets_event(self) -> None:
         keyboard = warning_revert_kb(42)
 
         buttons = [button for row in keyboard.inline_keyboard for button in row]
 
         self.assertEqual(
             [(button.text, button.callback_data) for button in buttons],
-            [("Revert", "warn_revert_42")],
+            [("Revert", "warn_revert_ev_42")],
         )

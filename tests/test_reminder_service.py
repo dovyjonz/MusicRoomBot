@@ -1,8 +1,13 @@
 from datetime import datetime, timedelta
-from unittest import TestCase
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
-from app.services.reminder_service import _build_chain_start_hours, due_slot_start
+from app.services.reminder_service import (
+    _build_chain_start_hours,
+    due_slot_start,
+    process_reminders,
+)
 
 
 class ReminderServiceTests(TestCase):
@@ -52,3 +57,22 @@ class DueSlotStartTests(TestCase):
             timedelta(minutes=15),
         )
         self.assertEqual(got, datetime(2026, 5, 20, 0, 0, tzinfo=self.TZ))
+
+
+class ProcessReminderTests(IsolatedAsyncioTestCase):
+    async def test_zero_reminder_hours_sends_only_quarter_hour_reminder(self) -> None:
+        bot = AsyncMock()
+        with (
+            patch(
+                "app.services.reminder_service.get_runtime_config",
+                new=AsyncMock(return_value="0"),
+            ),
+            patch(
+                "app.services.reminder_service._send_due_reminders",
+                new_callable=AsyncMock,
+            ) as send,
+        ):
+            await process_reminders(bot)
+
+        send.assert_awaited_once()
+        self.assertEqual(send.await_args.kwargs["offset"], timedelta(minutes=15))

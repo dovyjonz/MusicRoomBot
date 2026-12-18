@@ -2,8 +2,9 @@
 import asyncio
 
 from aiogram import Bot, Dispatcher
+from aiogram.fsm.storage.memory import SimpleEventIsolation
 
-from app.bot.error_handler import on_error
+from app.bot.error_handler import on_error, track_callback_answer, track_callback_update
 from app.bot.handlers.admin import router as admin_router
 from app.bot.handlers.booking import router as booking_router
 from app.bot.handlers.club_slots import router as club_slots_router
@@ -26,6 +27,7 @@ configure_logging(LOG_LEVEL)
 
 
 async def on_startup(bot: Bot, **_: object) -> None:
+    bot.session.middleware.register(track_callback_answer)
     setup_scheduler(bot)
 
 
@@ -36,22 +38,7 @@ async def on_shutdown(**_: object) -> None:
 
 async def main() -> None:
     bot = Bot(require_bot_token())
-    dp = Dispatcher()
-
-    dp.errors.register(on_error)
-    dp.include_router(start_router)
-    dp.include_router(booking_router)
-    dp.include_router(club_slots_router)
-    dp.include_router(equipment_request_router)
-    dp.include_router(flash_book_router)
-    dp.include_router(schedule_router)
-    dp.include_router(my_bookings_router)
-    dp.include_router(location_router)
-    dp.include_router(rules_router)
-    dp.include_router(swap_router)
-    dp.include_router(admin_router)
-    dp.include_router(form_passed_router)
-    dp.include_router(warning_appeal_router)
+    dp = build_dispatcher()
     dp.startup.register(on_startup)
     dp.shutdown.register(on_shutdown)
 
@@ -59,6 +46,26 @@ async def main() -> None:
         await dp.start_polling(bot)
     finally:
         await bot.session.close()
+
+
+def build_dispatcher() -> Dispatcher:
+    dp = Dispatcher(events_isolation=SimpleEventIsolation())
+    dp.update.outer_middleware(track_callback_update)
+    dp.errors.register(on_error)
+    dp.include_router(start_router)
+    dp.include_router(booking_router)
+    dp.include_router(club_slots_router)
+    dp.include_router(location_router)
+    dp.include_router(equipment_request_router)
+    dp.include_router(flash_book_router)
+    dp.include_router(schedule_router)
+    dp.include_router(my_bookings_router)
+    dp.include_router(rules_router)
+    dp.include_router(swap_router)
+    dp.include_router(admin_router)
+    dp.include_router(form_passed_router)
+    dp.include_router(warning_appeal_router)
+    return dp
 
 
 if __name__ == "__main__":

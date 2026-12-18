@@ -71,7 +71,7 @@ def find_user_ambiguous_text(users) -> str:
         for user in users[:10]
     ]
     extra = "" if len(users) <= 10 else f"\n\nAnd {len(users) - 10} more matches."
-    return "⚠️ *Multiple matches* — be more specific.\n\n" + "\n".join(lines) + extra
+    return "⚠️ *Multiple matches*. Be more specific.\n\n" + "\n".join(lines) + extra
 
 
 def allow_username_validation_text() -> str:
@@ -79,23 +79,23 @@ def allow_username_validation_text() -> str:
 
 
 def access_granted_text(username: str) -> str:
-    return f"✅ *Access granted* — @{_username(username)}"
+    return f"✅ *Access granted*: @{_username(username)}"
 
 
 def deleted_user_text(username: str) -> str:
-    return f"🗑 *Deleted* — @{_username(username)} and all related data removed."
+    return f"🗑 *Deleted*: @{_username(username)} and all related data removed."
 
 
 def revoked_access_text(username: str) -> str:
-    return f"🚫 *Access revoked* — @{_username(username)}"
+    return f"🚫 *Access revoked*: @{_username(username)}"
 
 
 def banned_user_text(username: str, reason: str | None = None) -> str:
-    text = f"🔴 *Banned* — @{_username(username)}"
+    text = f"🔴 *Banned*: @{_username(username)}"
     if reason:
         text += f"\n*Reason:* {markdown_display(reason)}"
     return text
 
 
 def added_admin_text(username: str) -> str:
-    return f"✅ *Admin added* — @{_username(username)}"
+    return f"✅ *Admin added*: @{_username(username)}"

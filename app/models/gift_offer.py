@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, func
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -14,6 +14,12 @@ class GiftOffer(Base):
         Index("ix_gift_offers_giver_user_id", "giver_user_id"),
         Index("ix_gift_offers_recipient_user_id", "recipient_user_id"),
         Index("ix_gift_offers_status", "status"),
+        Index(
+            "uq_gift_offers_pending_booking",
+            "booking_id",
+            unique=True,
+            postgresql_where=text("status = 'pending'"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

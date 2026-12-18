@@ -2,7 +2,10 @@ from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 
+from aiogram.exceptions import TelegramBadRequest
+
 from app.bot.handlers.admin_equipment_requests import (
+    _refresh_review_message,
     equipment_request_accept,
     equipment_request_decline,
     equipment_request_edit,
@@ -40,24 +43,46 @@ class AdminEquipmentRequestHandlerTests(IsolatedAsyncioTestCase):
             data="equipreq_refresh_21",
             from_user=SimpleNamespace(id=1),
         )
+        state = AsyncMock()
         session_cm = AsyncMock()
         session_cm.__aenter__.return_value = AsyncMock()
         session_cm.__aexit__.return_value = False
 
         with (
-            patch("app.bot.handlers.admin_equipment_requests.check_admin_callback", new=AsyncMock(return_value=True)),
-            patch("app.bot.handlers.admin_equipment_requests.safe_answer_callback", new=AsyncMock()),
-            patch("app.bot.handlers.admin_equipment_requests.AsyncSessionLocal", return_value=session_cm),
-            patch("app.bot.handlers.admin_equipment_requests.get_equipment_request_with_ranges", new=AsyncMock(return_value=None)),
-            patch("app.bot.handlers.admin_equipment_requests.edit_or_answer", new=AsyncMock()) as edit_or_answer,
+            patch(
+                "app.bot.handlers.admin_equipment_requests.check_admin_callback",
+                new=AsyncMock(return_value=True),
+            ),
+            patch(
+                "app.bot.handlers.admin_equipment_requests.safe_answer_callback",
+                new=AsyncMock(),
+            ),
+            patch(
+                "app.bot.handlers.admin_equipment_requests.AsyncSessionLocal",
+                return_value=session_cm,
+            ),
+            patch(
+                "app.bot.handlers.admin_equipment_requests.get_equipment_request_with_ranges",
+                new=AsyncMock(return_value=None),
+            ),
+            patch(
+                "app.bot.handlers.admin_equipment_requests.edit_or_answer",
+                new=AsyncMock(),
+            ) as edit_or_answer,
         ):
-            await equipment_request_refresh(callback)
+            await equipment_request_refresh(callback, state)
 
+        state.clear.assert_awaited_once()
         edit_or_answer.assert_awaited_once()
-        self.assertEqual(edit_or_answer.await_args.args[1], "Equipment request not found.")
+        self.assertEqual(
+            edit_or_answer.await_args.args[1], "Equipment request not found."
+        )
         reply_markup = edit_or_answer.await_args.kwargs["reply_markup"]
         buttons = [button for row in reply_markup.inline_keyboard for button in row]
-        self.assertEqual([(button.text, button.callback_data) for button in buttons], [("⬅️ Back", "admin_home")])
+        self.assertEqual(
+            [(button.text, button.callback_data) for button in buttons],
+            [("⬅️ Back", "admin_home")],
+        )
 
     async def test_edit_shows_field_picker_for_submitted_request(self) -> None:
         request = _request()
@@ -71,14 +96,30 @@ class AdminEquipmentRequestHandlerTests(IsolatedAsyncioTestCase):
         state = AsyncMock()
 
         with (
-            patch("app.bot.handlers.admin_equipment_requests.check_admin_callback", new=AsyncMock(return_value=True)),
-            patch("app.bot.handlers.admin_equipment_requests.safe_answer_callback", new=AsyncMock()),
-            patch("app.bot.handlers.admin_equipment_requests.AsyncSessionLocal", return_value=session_cm),
-            patch("app.bot.handlers.admin_equipment_requests.get_equipment_request_with_ranges", new=AsyncMock(return_value=request)),
-            patch("app.bot.handlers.admin_equipment_requests.edit_or_answer", new=AsyncMock()) as edit_or_answer,
+            patch(
+                "app.bot.handlers.admin_equipment_requests.check_admin_callback",
+                new=AsyncMock(return_value=True),
+            ),
+            patch(
+                "app.bot.handlers.admin_equipment_requests.safe_answer_callback",
+                new=AsyncMock(),
+            ),
+            patch(
+                "app.bot.handlers.admin_equipment_requests.AsyncSessionLocal",
+                return_value=session_cm,
+            ),
+            patch(
+                "app.bot.handlers.admin_equipment_requests.get_equipment_request_with_ranges",
+                new=AsyncMock(return_value=request),
+            ),
+            patch(
+                "app.bot.handlers.admin_equipment_requests.edit_or_answer",
+                new=AsyncMock(),
+            ) as edit_or_answer,
         ):
             await equipment_request_edit(callback, state)
 
+        state.clear.assert_awaited_once()
         edit_or_answer.assert_awaited_once()
         self.assertEqual(edit_or_answer.await_args.args[1], "Choose a field to edit.")
 
@@ -97,12 +138,30 @@ class AdminEquipmentRequestHandlerTests(IsolatedAsyncioTestCase):
         session_cm.__aexit__.return_value = False
 
         with (
-            patch("app.bot.handlers.admin_equipment_requests.check_admin_callback", new=AsyncMock(return_value=True)),
-            patch("app.bot.handlers.admin_equipment_requests.safe_answer_callback", new=AsyncMock()),
-            patch("app.bot.handlers.admin_equipment_requests.AsyncSessionLocal", return_value=session_cm),
-            patch("app.bot.handlers.admin_equipment_requests.get_equipment_request_with_ranges", new=AsyncMock(return_value=request)),
-            patch("app.bot.handlers.admin_equipment_requests.approve_equipment_request", new=AsyncMock(return_value=request)) as approve,
-            patch("app.bot.handlers.admin_equipment_requests.get_runtime_config", new=AsyncMock(side_effect=[-100200, 555, 666])),
+            patch(
+                "app.bot.handlers.admin_equipment_requests.check_admin_callback",
+                new=AsyncMock(return_value=True),
+            ),
+            patch(
+                "app.bot.handlers.admin_equipment_requests.safe_answer_callback",
+                new=AsyncMock(),
+            ),
+            patch(
+                "app.bot.handlers.admin_equipment_requests.AsyncSessionLocal",
+                return_value=session_cm,
+            ),
+            patch(
+                "app.bot.handlers.admin_equipment_requests.get_equipment_request_with_ranges",
+                new=AsyncMock(return_value=request),
+            ),
+            patch(
+                "app.bot.handlers.admin_equipment_requests.approve_equipment_request",
+                new=AsyncMock(return_value=request),
+            ) as approve,
+            patch(
+                "app.bot.handlers.admin_equipment_requests.get_runtime_config",
+                new=AsyncMock(side_effect=[-100200, 555, 666]),
+            ),
             patch(
                 "app.bot.handlers.admin_equipment_requests.record_equipment_request_dm_result",
                 new=AsyncMock(return_value=request),
@@ -111,19 +170,26 @@ class AdminEquipmentRequestHandlerTests(IsolatedAsyncioTestCase):
                 "app.bot.handlers.admin_equipment_requests.record_equipment_request_topic_post_result",
                 new=AsyncMock(return_value=request),
             ) as record_post,
-            patch("app.bot.handlers.admin_equipment_requests._refresh_review_message", new=AsyncMock()) as refresh,
+            patch(
+                "app.bot.handlers.admin_equipment_requests._refresh_review_message",
+                new=AsyncMock(),
+            ) as refresh,
         ):
             await equipment_request_accept(callback)
 
         approve.assert_awaited_once_with(db, request, admin_tg_user_id=999)
         self.assertEqual(bot.send_message.await_count, 2)
         record_dm.assert_awaited_once_with(db, request, ok=True, error=None)
-        record_post.assert_awaited_once_with(db, request, ok=True, error=None, chat_id=-100200, message_id=42)
+        record_post.assert_awaited_once_with(
+            db, request, ok=True, error=None, chat_id=-100200, message_id=42
+        )
         refresh.assert_awaited_once_with(bot, request, fallback_target=callback)
 
     async def test_decline_marks_request_and_dm_failure_is_recorded(self) -> None:
         request = _request()
-        bot = SimpleNamespace(send_message=AsyncMock(side_effect=RuntimeError("bot blocked")))
+        bot = SimpleNamespace(
+            send_message=AsyncMock(side_effect=RuntimeError("bot blocked"))
+        )
         callback = SimpleNamespace(
             data="equipreq_decline_21",
             from_user=SimpleNamespace(id=999),
@@ -135,17 +201,37 @@ class AdminEquipmentRequestHandlerTests(IsolatedAsyncioTestCase):
         session_cm.__aexit__.return_value = False
 
         with (
-            patch("app.bot.handlers.admin_equipment_requests.check_admin_callback", new=AsyncMock(return_value=True)),
-            patch("app.bot.handlers.admin_equipment_requests.safe_answer_callback", new=AsyncMock()),
-            patch("app.bot.handlers.admin_equipment_requests.AsyncSessionLocal", return_value=session_cm),
-            patch("app.bot.handlers.admin_equipment_requests.get_equipment_request_with_ranges", new=AsyncMock(return_value=request)),
-            patch("app.bot.handlers.admin_equipment_requests.decline_equipment_request", new=AsyncMock(return_value=request)) as decline,
+            patch(
+                "app.bot.handlers.admin_equipment_requests.check_admin_callback",
+                new=AsyncMock(return_value=True),
+            ),
+            patch(
+                "app.bot.handlers.admin_equipment_requests.safe_answer_callback",
+                new=AsyncMock(),
+            ),
+            patch(
+                "app.bot.handlers.admin_equipment_requests.AsyncSessionLocal",
+                return_value=session_cm,
+            ),
+            patch(
+                "app.bot.handlers.admin_equipment_requests.get_equipment_request_with_ranges",
+                new=AsyncMock(return_value=request),
+            ),
+            patch(
+                "app.bot.handlers.admin_equipment_requests.decline_equipment_request",
+                new=AsyncMock(return_value=request),
+            ) as decline,
             patch(
                 "app.bot.handlers.admin_equipment_requests.record_equipment_request_dm_result",
                 new=AsyncMock(return_value=request),
             ) as record_dm,
-            patch("app.bot.handlers.admin_equipment_requests._refresh_review_message", new=AsyncMock()) as refresh,
-            patch("app.bot.handlers.admin_equipment_requests.log.warning") as log_warning,
+            patch(
+                "app.bot.handlers.admin_equipment_requests._refresh_review_message",
+                new=AsyncMock(),
+            ) as refresh,
+            patch(
+                "app.bot.handlers.admin_equipment_requests.log.warning"
+            ) as log_warning,
         ):
             await equipment_request_decline(callback)
 
@@ -155,3 +241,48 @@ class AdminEquipmentRequestHandlerTests(IsolatedAsyncioTestCase):
         self.assertEqual(record_dm.await_args.kwargs["ok"], False)
         self.assertIn("bot blocked", record_dm.await_args.kwargs["error"])
         refresh.assert_awaited_once_with(bot, request, fallback_target=callback)
+
+
+class AdminEquipmentReviewRefreshTests(IsolatedAsyncioTestCase):
+    async def test_refresh_ignores_message_not_modified(self) -> None:
+        request = _request(status="approved")
+        bot = SimpleNamespace(
+            edit_message_text=AsyncMock(
+                side_effect=TelegramBadRequest(
+                    method=None,
+                    message="Bad Request: message is not modified",
+                )
+            )
+        )
+        fallback = SimpleNamespace(
+            message=SimpleNamespace(edit_text=AsyncMock(), answer=AsyncMock())
+        )
+
+        with patch(
+            "app.bot.handlers.admin_equipment_requests.edit_or_answer", new=AsyncMock()
+        ) as edit_or_answer:
+            await _refresh_review_message(bot, request, fallback_target=fallback)
+
+        edit_or_answer.assert_not_awaited()
+
+    async def test_refresh_falls_back_when_review_message_is_missing(self) -> None:
+        request = _request(status="approved")
+        bot = SimpleNamespace(
+            edit_message_text=AsyncMock(
+                side_effect=TelegramBadRequest(
+                    method=None,
+                    message="Bad Request: message to edit not found",
+                )
+            )
+        )
+        fallback = SimpleNamespace(
+            message=SimpleNamespace(edit_text=AsyncMock(), answer=AsyncMock())
+        )
+
+        with patch(
+            "app.bot.handlers.admin_equipment_requests.edit_or_answer", new=AsyncMock()
+        ) as edit_or_answer:
+            await _refresh_review_message(bot, request, fallback_target=fallback)
+
+        edit_or_answer.assert_awaited_once()
+        self.assertIs(edit_or_answer.await_args.args[0], fallback)

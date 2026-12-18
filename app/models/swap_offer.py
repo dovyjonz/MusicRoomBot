@@ -1,7 +1,7 @@
 # app/models/swap_offer.py
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, ForeignKey, Index, Integer, String, func
+from sqlalchemy import Date, DateTime, ForeignKey, Index, Integer, String, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -17,6 +17,17 @@ class SwapOffer(Base):
         # Useful for cleanup / reporting (optional but cheap)
         Index("ix_swap_offers_give_slot", "give_date", "give_hour"),
         Index("ix_swap_offers_want_slot", "want_date", "want_hour"),
+        Index(
+            "uq_swap_offers_pending_pair",
+            "giver_user_id",
+            "receiver_user_id",
+            "give_date",
+            "give_hour",
+            "want_date",
+            "want_hour",
+            unique=True,
+            postgresql_where=text("status = 'pending'"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

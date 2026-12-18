@@ -2,13 +2,13 @@
 import logging
 from dataclasses import dataclass
 from datetime import date, timedelta
+from html import escape
 from typing import Literal
 
 from sqlalchemy import and_, delete, func, insert, select
 from sqlalchemy.exc import IntegrityError
 
 from app.bot.constants.dates import WEEKDAYS
-from app.bot.markdown import markdown_display
 from app.core.metrics import increment, timed
 from app.models.booking import Booking
 from app.models.gift_offer import GiftOffer
@@ -16,15 +16,20 @@ from app.models.user import User
 from app.models.weekly_slot import WeeklySlot
 from app.services.booking_limits import (
     count_user_bookings_in_week,
+    lock_slot,
     lock_user_week_booking_limit,
     start_and_end_of_week,
     weekly_limit_value,
 )
+from app.services.booking_queries import (
+    count_user_bookings_this_week,
+    get_user_bookings,
+)
 from app.services.club_service import is_weekly_reserved_for_date
 from app.services.config_runtime import get_runtime_config
 from app.services.config_service import get_working_hours
-from app.services.date_service import get_current_week_dates
-from app.services.time_service import now_tz, slot_start, today_tz
+from app.services.time_service import now_tz, slot_start
+from app.services.user_service import find_user_by_username
 from app.services.warning_service import add_warning
 
 log = logging.getLogger(__name__)
@@ -32,6 +37,8 @@ log = logging.getLogger(__name__)
 GiftBookingStatus = Literal[
     "pending",
     "invalid_username",
+    "ambiguous_username",
+    "giver_not_allowed",
     "booking_not_found",
     "past_booking",
     "recipient_not_found",
@@ -105,37 +112,6 @@ async def is_weekly_reserved_on_date(db, target_date: date, hour: int) -> bool:
     return await is_weekly_reserved_for_date(db, target_date, hour)
 
 
-async def get_user_bookings(db, user_id: int) -> list[Booking]:
-    week_dates = get_current_week_dates()
-    monday = week_dates[0]
-    sunday = week_dates[-1]
-
-    q = (
-        select(Booking)
-        .where(Booking.user_id == user_id)
-        .where(Booking.date >= monday)
-        .where(Booking.date <= sunday)
-        .order_by(Booking.date, Booking.hour)
-    )
-    rows = await db.execute(q)
-    return rows.scalars().all()
-
-
-async def count_user_bookings_this_week(db, user_id: int) -> int:
-    week_dates = get_current_week_dates()
-    monday = week_dates[0]
-    sunday = week_dates[-1]
-
-    q = await db.execute(
-        select(func.count(Booking.id))
-        .where(Booking.user_id == user_id)
-        .where(Booking.date >= monday)
-        .where(Booking.date <= sunday)
-    )
-    val = q.scalar()
-    return int(val or 0)
-
-
 async def build_status_summary(db, user: User) -> str:
     bookings = await get_user_bookings(db, user.id)
     weekly_limit = await _weekly_limit_value()
@@ -148,9 +124,9 @@ async def build_status_summary(db, user: User) -> str:
     bookings_text = "\n".join(booking_lines) if booking_lines else "No bookings yet."
 
     return (
-        "🎵 *Music Room*\n\n"
-        f"👤 *{markdown_display(user.full_name, fallback='Member')}*\n"
-        f"📅 *Bookings:* {booked_count} / {weekly_limit}\n\n"
+        "🎵 <b>Music Room</b>\n\n"
+        f"👤 <b>{escape(user.full_name or 'Member')}</b>\n"
+        f"📅 <b>Bookings:</b> {booked_count} / {weekly_limit}\n\n"
         f"{bookings_text}"
     )
 
@@ -170,7 +146,10 @@ async def delete_booking(db, booking_id: int, user_id: int, bot=None) -> bool:
 
     booking = (
         await db.execute(
-            select(Booking).where(Booking.id == booking_id, Booking.user_id == user_id)
+            select(Booking)
+            .where(Booking.id == booking_id, Booking.user_id == user_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
 
@@ -197,10 +176,13 @@ async def gift_booking_to_username(
 
     booking = (
         await db.execute(
-            select(Booking).where(
+            select(Booking)
+            .where(
                 Booking.id == booking_id,
                 Booking.user_id == giver_user_id,
             )
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
     if booking is None:
@@ -210,12 +192,14 @@ async def gift_booking_to_username(
     if booking_dt <= now_tz():
         return GiftBookingResult(status="past_booking", booking=booking)
 
-    recipient = (
-        await db.execute(
-            select(User).where(func.lower(User.tg_username) == username.lower())
-        )
-    ).scalar_one_or_none()
-    if recipient is None:
+    giver = await db.get(User, giver_user_id, populate_existing=True)
+    if not giver or giver.banned or not giver.allowed:
+        return GiftBookingResult(status="giver_not_allowed")
+    lookup = await find_user_by_username(db, username)
+    if lookup.status == "ambiguous":
+        return GiftBookingResult(status="ambiguous_username")
+    recipient = lookup.user
+    if recipient is None or recipient.tg_user_id is None:
         return GiftBookingResult(status="recipient_not_found", booking=booking)
     if recipient.id == giver_user_id:
         return GiftBookingResult(
@@ -274,7 +258,13 @@ async def gift_booking_to_username(
         status="pending",
     )
     db.add(offer)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        if "uq_gift_offers_pending_booking" not in str(exc.orig):
+            raise
+        return GiftBookingResult(status="pending_offer_exists")
     log.info(
         "Booking gift offer created",
         extra={
@@ -294,8 +284,8 @@ async def gift_booking_to_username(
     )
 
 
-def _reset_booking_attendance_for_gift(booking: Booking) -> None:
-    booking.booking_source = "gifted"
+def reset_booking_attendance(booking: Booking, source: str) -> None:
+    booking.booking_source = source
     booking.assigned_at = now_tz()
     booking.location_prompted = False
     booking.absence_reported = False
@@ -307,38 +297,70 @@ def _reset_booking_attendance_for_gift(booking: Booking) -> None:
     booking.reminded_15_at = None
 
 
+async def _lock_gift(
+    db, offer_id: int, recipient_user_id: int, *, accepting: bool
+) -> GiftOfferDecisionResult:
+    snapshot = (
+        await db.execute(
+            select(GiftOffer.booking_id, GiftOffer.recipient_user_id, Booking.date)
+            .join(Booking, Booking.id == GiftOffer.booking_id)
+            .where(GiftOffer.id == offer_id, GiftOffer.status == "pending")
+        )
+    ).first()
+    if snapshot is None:
+        return GiftOfferDecisionResult(status="offer_not_found")
+    if snapshot.recipient_user_id != recipient_user_id:
+        return GiftOfferDecisionResult(status="not_recipient")
+    if accepting:
+        await lock_user_week_booking_limit(
+            db,
+            user_id=recipient_user_id,
+            week_start=start_and_end_of_week(snapshot.date)[0],
+        )
+    booking = (
+        await db.execute(
+            select(Booking)
+            .where(Booking.id == snapshot.booking_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    offer = (
+        await db.execute(
+            select(GiftOffer)
+            .where(GiftOffer.id == offer_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if (
+        not offer
+        or offer.status != "pending"
+        or offer.recipient_user_id != recipient_user_id
+    ):
+        return GiftOfferDecisionResult(status="offer_not_found")
+    if (
+        not booking
+        or booking.id != offer.booking_id
+        or booking.user_id != offer.giver_user_id
+    ):
+        offer.status = "cancelled"
+        offer.responded_at = now_tz()
+        await db.commit()
+        return GiftOfferDecisionResult(status="booking_not_found", offer=offer)
+    return GiftOfferDecisionResult(status="success", booking=booking, offer=offer)
+
+
 async def accept_gift_offer(
     db,
     *,
     offer_id: int,
     recipient_user_id: int,
 ) -> GiftOfferDecisionResult:
-    offer = (
-        await db.execute(
-            select(GiftOffer).where(
-                GiftOffer.id == offer_id,
-                GiftOffer.status == "pending",
-            )
-        )
-    ).scalar_one_or_none()
-    if offer is None:
-        return GiftOfferDecisionResult(status="offer_not_found")
-    if offer.recipient_user_id != recipient_user_id:
-        return GiftOfferDecisionResult(status="not_recipient", offer=offer)
-
-    booking = (
-        await db.execute(
-            select(Booking).where(
-                Booking.id == offer.booking_id,
-                Booking.user_id == offer.giver_user_id,
-            )
-        )
-    ).scalar_one_or_none()
-    if booking is None:
-        offer.status = "cancelled"
-        offer.responded_at = now_tz()
-        await db.commit()
-        return GiftOfferDecisionResult(status="booking_not_found", offer=offer)
+    locked = await _lock_gift(db, offer_id, recipient_user_id, accepting=True)
+    booking, offer = locked.booking, locked.offer
+    if booking is None or offer is None:
+        return locked
 
     booking_dt = slot_start(booking.date, booking.hour)
     if booking_dt <= now_tz():
@@ -384,11 +406,6 @@ async def accept_gift_offer(
 
     weekly_limit = await _weekly_limit_value()
     start_week, end_week = _start_and_end_of_week(booking.date)
-    await lock_user_week_booking_limit(
-        db,
-        user_id=recipient.id,
-        week_start=start_week,
-    )
     recipient_count = await count_user_bookings_in_week(
         db,
         user_id=recipient.id,
@@ -405,7 +422,7 @@ async def accept_gift_offer(
         )
 
     booking.user_id = recipient.id
-    _reset_booking_attendance_for_gift(booking)
+    reset_booking_attendance(booking, "gifted")
     offer.status = "accepted"
     offer.responded_at = now_tz()
     await db.commit()
@@ -436,22 +453,11 @@ async def decline_gift_offer(
     offer_id: int,
     recipient_user_id: int,
 ) -> GiftOfferDecisionResult:
-    offer = (
-        await db.execute(
-            select(GiftOffer).where(
-                GiftOffer.id == offer_id,
-                GiftOffer.status == "pending",
-            )
-        )
-    ).scalar_one_or_none()
-    if offer is None:
-        return GiftOfferDecisionResult(status="offer_not_found")
-    if offer.recipient_user_id != recipient_user_id:
-        return GiftOfferDecisionResult(status="not_recipient", offer=offer)
+    locked = await _lock_gift(db, offer_id, recipient_user_id, accepting=False)
+    booking, offer = locked.booking, locked.offer
+    if booking is None or offer is None:
+        return locked
 
-    booking = (
-        await db.execute(select(Booking).where(Booking.id == offer.booking_id))
-    ).scalar_one_or_none()
     giver = (
         await db.execute(select(User).where(User.id == offer.giver_user_id))
     ).scalar_one_or_none()
@@ -497,6 +503,8 @@ async def cancel_booking_by_admin(
 
     if not booking:
         return False
+    if slot_start(booking.date, booking.hour) <= now_tz():
+        return False
 
     user_id = booking.user_id
     b_date = booking.date
@@ -536,7 +544,7 @@ async def _do_delete_booking(db, booking, bot=None, is_admin_cancel=False) -> bo
     now = now_tz()
     booking_dt = slot_start(b_date, b_hour)
 
-    if booking_dt <= now and not is_admin_cancel:
+    if booking_dt <= now:
         return False
 
     send_warning = not is_admin_cancel and (booking_dt - now) <= timedelta(hours=1)
@@ -544,7 +552,10 @@ async def _do_delete_booking(db, booking, bot=None, is_admin_cancel=False) -> bo
     user = (await db.execute(select(User).where(User.id == user_id))).scalar_one()
 
     # Delete with verify exactly one row was removed.
-    delete_result = await db.execute(delete(Booking).where(Booking.id == booking.id))
+    stmt = delete(Booking).where(Booking.id == booking.id)
+    if not is_admin_cancel:
+        stmt = stmt.where(Booking.user_id == user_id)
+    delete_result = await db.execute(stmt)
     if int(delete_result.rowcount or 0) != 1:
         await db.rollback()
         return False
@@ -584,7 +595,9 @@ async def _do_delete_booking(db, booking, bot=None, is_admin_cancel=False) -> bo
         member_topic_id = await get_runtime_config("member_topic_id")
 
         if not member_chat_id:
-            log.warning("member_chat_id is not configured; skipping cancelled-slot notice")
+            log.warning(
+                "member_chat_id is not configured; skipping cancelled-slot notice"
+            )
         else:
             from app.bot.keyboards.inline_kb import flash_book_kb
 
@@ -626,35 +639,6 @@ async def _do_delete_booking(db, booking, bot=None, is_admin_cancel=False) -> bo
                 )
 
     return True
-
-
-async def weekly_reset(db) -> None:
-    """
-    Deletes non-weekly bookings from previous days.
-
-    Runs on Sunday at 22:00, so today's bookings stay: the 22:00 slot is just
-    starting and still needs its check-in. They go in the next weekly reset.
-    """
-    cutoff_date = today_tz()
-    q = await db.execute(
-        select(Booking.id).where(
-            Booking.is_weekly == False,  # noqa: E712
-            Booking.date < cutoff_date,
-        )
-    )
-    booking_ids = [row[0] for row in q.all()]
-
-    if booking_ids:
-        await db.execute(delete(Booking).where(Booking.id.in_(booking_ids)))
-
-    await db.commit()
-    log.info(
-        "Weekly reset completed",
-        extra={
-            "deleted_bookings": len(booking_ids),
-            "cutoff_date": cutoff_date.isoformat(),
-        },
-    )
 
 
 # -------------------------
@@ -706,6 +690,7 @@ async def _safe_create_booking(
 ) -> tuple[str, Booking | None]:
     weekly_limit_i = await _weekly_limit_value()
 
+    await lock_slot(db, target_date=b_date, hour=b_hour)
     if await is_weekly_reserved_on_date(db, b_date, b_hour):
         increment(
             "booking_create_total",
@@ -734,6 +719,22 @@ async def _safe_create_booking(
             labels={"source": booking_source, "status": "limit"},
         )
         return ("limit", None)
+
+    # Re-check access under a share lock: a ban in progress holds the user row,
+    # so this waits for it and then refuses (see lock_ban_target).
+    access = (
+        await db.execute(
+            select(User.banned, User.allowed)
+            .where(User.id == user_id)
+            .with_for_update(read=True)
+        )
+    ).one_or_none()
+    if access is None or access.banned or not access.allowed:
+        increment(
+            "booking_create_total",
+            labels={"source": booking_source, "status": "blocked"},
+        )
+        return ("blocked", None)
 
     try:
         stmt = (

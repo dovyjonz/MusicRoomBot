@@ -36,4 +36,4 @@ class StartHandlerTextTests(TestCase):
             is_admin_user=True,
         )
 
-        self.assertIn("🛠 *Admin mode enabled*", text)
+        self.assertIn("🛠 <b>Admin mode enabled</b>", text)

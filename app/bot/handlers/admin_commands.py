@@ -4,18 +4,33 @@
 The inline admin panel lives in the other admin_*.py modules; these commands
 remain as the text-based path for the same operations.
 """
+
 from aiogram import Router, types
 from aiogram.filters import Command
 
+from app.bot.handlers.admin_bookings import (
+    list_weekly,
+    remove_booking_start,
+    remove_weekly,
+)
+from app.bot.handlers.admin_bulk import cmd_bulk_update_members
 from app.bot.handlers.admin_commands_config import router as config_router
 from app.bot.handlers.admin_commands_users import router as users_router
 from app.bot.handlers.admin_commands_warnings import router as warnings_router
 from app.bot.handlers.admin_shared import check_admin_and_reply
+from app.bot.handlers.admin_users import cmd_unban_all_users
+from app.bot.handlers.admin_warnings import cmd_reset_all_warnings
 from app.services.scheduler_service import get_scheduler_jobs
 from app.services.system_status import collect_system_status
 from app.services.time_service import now_tz
 
 router = Router()
+router.message.register(remove_booking_start, Command("remove_booking"))
+router.message.register(list_weekly, Command("list_weekly"))
+router.message.register(remove_weekly, Command("remove_weekly"))
+router.message.register(cmd_bulk_update_members, Command("bulk_update_members"))
+router.message.register(cmd_unban_all_users, Command("unban_all_users"))
+router.message.register(cmd_reset_all_warnings, Command("reset_all_warnings"))
 router.include_router(users_router)
 router.include_router(warnings_router)
 
@@ -54,6 +69,7 @@ async def cmd_system_status(message: types.Message):
 
     status = await collect_system_status()
     config = status.get("config", {})
+    timezone = status.get("timezone", "")
     jobs = get_scheduler_jobs()
     sched_lines = ["Scheduler:"]
     for job in jobs:
@@ -65,7 +81,7 @@ async def cmd_system_status(message: types.Message):
     text = (
         [
             "System Status:\n",
-            f"Time now ({config.get('TIMEZONE', '')}): {now_tz().strftime('%Y-%m-%d %H:%M:%S')}\n",
+            f"Time now ({timezone}): {now_tz().strftime('%Y-%m-%d %H:%M:%S')}\n",
             "Bot:",
             "• Running",
             "",

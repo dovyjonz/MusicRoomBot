@@ -52,10 +52,7 @@ def serialize_range(start_at: datetime, end_at: datetime) -> dict[str, str]:
 
 def range_summary_from_state(data: dict[str, Any]) -> str:
     return summarize_equipment_ranges(
-        [
-            SimpleNamespace(**parse_state_range(item))
-            for item in state_ranges(data)
-        ]
+        [SimpleNamespace(**parse_state_range(item)) for item in state_ranges(data)]
     )
 
 
@@ -74,9 +71,14 @@ def ranges_needed_at_text(ranges: list[dict[str, str]]) -> str | None:
 
 async def render_range_step(target: Any, text: str, *, reply_markup: Any) -> None:
     if hasattr(target, "message"):
-        await edit_or_answer(target, text, reply_markup=reply_markup)
+        await edit_or_answer(
+            target,
+            text,
+            reply_markup=reply_markup,
+            parse_mode="Markdown",
+        )
         return
-    await target.answer(text, reply_markup=reply_markup)
+    await target.answer(text, reply_markup=reply_markup, parse_mode="Markdown")
 
 
 def equipment_picker_days() -> list[date]:
@@ -117,22 +119,22 @@ async def render_range_start_hour_picker(callback: Any, target_date: date) -> No
             callback_prefix="equip_rngstarthour",
             back_callback="equip_rngback_startdays",
         ),
+        parse_mode="Markdown",
     )
 
 
 async def render_range_end_day_picker(target: Any, start_at: datetime) -> None:
     start_date = start_at.date()
     max_end_date = start_date + timedelta(days=4)
-    days = [
-        day
-        for day in equipment_picker_days()
-        if start_date <= day <= max_end_date
-    ]
+    days = {day for day in equipment_picker_days() if start_date <= day <= max_end_date}
+    next_day = start_date + timedelta(days=1)
+    if next_day <= max_end_date:
+        days.add(next_day)
     await render_range_step(
         target,
         range_end_date_text(),
         reply_markup=equipment_request_day_kb(
-            days,
+            sorted(days),
             callback_prefix="equip_rngendday",
             back_callback=f"equip_rngback_starthour_{start_at.date().isoformat()}_{start_at.hour}",
         ),
@@ -158,6 +160,7 @@ async def render_range_end_hour_picker(
             callback_prefix="equip_rngendhour",
             back_callback="equip_rngback_enddays",
         ),
+        parse_mode="Markdown",
     )
 
 

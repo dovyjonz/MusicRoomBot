@@ -1,3 +1,5 @@
+from html import escape
+
 from aiogram import F, Router, types
 from aiogram.fsm.context import FSMContext
 
@@ -16,17 +18,17 @@ from app.bot.keyboards.admin_inline_kb import (
     hour_kb,
     weekday_kb,
 )
-from app.bot.markdown import markdown_display
 from app.bot.ui import edit_or_answer, safe_answer_callback
 from app.core.database import AsyncSessionLocal
 from app.services.club_service import (
     add_leader_by_username,
-    assign_weekly_slot_to_club,
     create_club,
     get_club,
     get_club_leaders,
     get_club_slots,
     list_clubs,
+    notify_weekly_slot_bookings_cancelled,
+    reserve_weekly_slot,
 )
 from app.services.config_service import get_working_hours
 
@@ -68,7 +70,9 @@ async def _render_club_list(target: types.Message | types.CallbackQuery):
     )
 
 
-async def _render_club_detail(target: types.Message | types.CallbackQuery, club_id: int):
+async def _render_club_detail(
+    target: types.Message | types.CallbackQuery, club_id: int
+):
     async with AsyncSessionLocal() as db:
         club = await get_club(db, club_id)
         if club is None:
@@ -81,33 +85,31 @@ async def _render_club_detail(target: types.Message | types.CallbackQuery, club_
         slots = await get_club_slots(db, club_id)
 
     leader_lines = [
-        f"• {markdown_display(user.full_name or user.tg_username or str(user.id))}"
+        f"• {escape(user.full_name or user.tg_username or str(user.id))}"
         for user in leaders
     ]
-    slot_lines = [
-        f"• {WEEKDAYS[slot.weekday]} {slot.hour:02d}:00"
-        for slot in slots
-    ]
+    slot_lines = [f"• {WEEKDAYS[slot.weekday]} {slot.hour:02d}:00" for slot in slots]
     text = (
-        f"Clubs\n\n*{markdown_display(club.name)}*\n\n"
-        "*Leaders:*\n"
-        f"{chr(10).join(leader_lines) if leader_lines else '_No leaders assigned._'}\n\n"
-        "*Weekly slots:*\n"
-        f"{chr(10).join(slot_lines) if slot_lines else '_No weekly slots assigned._'}"
+        f"Clubs\n\n<b>{escape(club.name)}</b>\n\n"
+        "<b>Leaders:</b>\n"
+        f"{chr(10).join(leader_lines) if leader_lines else '<i>No leaders assigned.</i>'}\n\n"
+        "<b>Weekly slots:</b>\n"
+        f"{chr(10).join(slot_lines) if slot_lines else '<i>No weekly slots assigned.</i>'}"
     )
     return await edit_or_answer(
         target,
         text,
         reply_markup=admin_club_detail_kb(club_id),
-        parse_mode="Markdown",
+        parse_mode="HTML",
     )
 
 
 @router.callback_query(F.data == "admin_clubs_list")
-async def admin_clubs_list(callback: types.CallbackQuery):
+async def admin_clubs_list(callback: types.CallbackQuery, state: FSMContext):
     if not await check_admin_callback(callback):
         return
     await safe_answer_callback(callback)
+    await state.clear()
     await _render_club_list(callback)
 
 
@@ -134,7 +136,7 @@ async def admin_club_name_input(message: types.Message, state: FSMContext):
     await state.clear()
     if status == "invalid":
         return await message.answer(
-            "Club name cannot be empty.",
+            "Club name must be between 1 and 128 characters.",
             reply_markup=admin_back_kb("admin_clubs"),
         )
     if status == "exists" and club is not None:
@@ -154,11 +156,19 @@ async def admin_club_name_input(message: types.Message, state: FSMContext):
 
 
 @router.callback_query(F.data.startswith("admin_club_view_"))
-async def admin_club_view(callback: types.CallbackQuery):
+async def admin_club_view(callback: types.CallbackQuery, state: FSMContext):
     if not await check_admin_callback(callback):
         return
     await safe_answer_callback(callback)
-    club_id = int(callback.data.split("_")[3])
+    await state.clear()
+    try:
+        club_id = int(callback.data.split("_")[3])
+    except (ValueError, IndexError):
+        return await edit_or_answer(
+            callback,
+            "Club not found.",
+            reply_markup=admin_back_kb("admin_clubs"),
+        )
     await _render_club_detail(callback, club_id)
 
 
@@ -183,13 +193,29 @@ async def admin_club_leader_username_input(message: types.Message, state: FSMCon
         await state.clear()
         return
     data = await state.get_data()
-    club_id = int(data["admin_club_id"])
+    club_id = data.get("admin_club_id")
+    if not isinstance(club_id, int):
+        await state.clear()
+        return await message.answer(
+            "Club selection expired. Please reopen Clubs.",
+            reply_markup=admin_back_kb("admin_clubs"),
+        )
     async with AsyncSessionLocal() as db:
         status, user = await add_leader_by_username(db, club_id, message.text or "")
     await state.clear()
+    if status == "club_not_found":
+        return await message.answer(
+            "Club not found.",
+            reply_markup=admin_back_kb("admin_clubs"),
+        )
     if status == "invalid_username":
         return await message.answer(
             "Send a Telegram username like @username.",
+            reply_markup=admin_back_kb(f"admin_club_view_{club_id}"),
+        )
+    if status == "ambiguous":
+        return await message.answer(
+            "Multiple accounts have this username. Use user search and select the account by ID.",
             reply_markup=admin_back_kb(f"admin_club_view_{club_id}"),
         )
     if status == "user_not_found":
@@ -220,7 +246,9 @@ async def admin_club_slot_add(callback: types.CallbackQuery, state: FSMContext):
     await edit_or_answer(
         callback,
         "Clubs\n\nChoose a weekday for this club slot.",
-        reply_markup=weekday_kb("admin_club_slot_day", back_data=f"admin_club_view_{club_id}"),
+        reply_markup=weekday_kb(
+            "admin_club_slot_day", back_data=f"admin_club_view_{club_id}"
+        ),
     )
 
 
@@ -231,7 +259,14 @@ async def admin_club_slot_day(callback: types.CallbackQuery, state: FSMContext):
     await safe_answer_callback(callback)
     weekday_idx = int(callback.data.split("_")[4])
     data = await state.get_data()
-    club_id = int(data["admin_club_id"])
+    club_id = data.get("admin_club_id")
+    if not isinstance(club_id, int):
+        await state.clear()
+        return await edit_or_answer(
+            callback,
+            "Club selection expired. Please reopen Clubs.",
+            reply_markup=admin_back_kb("admin_clubs"),
+        )
     async with AsyncSessionLocal() as db:
         start_hour, end_hour = await get_working_hours(db, WEEKDAYS[weekday_idx])
     await state.update_data(admin_club_slot_weekday=weekday_idx)
@@ -253,8 +288,15 @@ async def admin_club_slot_hour(callback: types.CallbackQuery, state: FSMContext)
     await safe_answer_callback(callback)
     hour = int(callback.data.split("_")[4])
     data = await state.get_data()
-    club_id = int(data["admin_club_id"])
-    weekday_idx = int(data["admin_club_slot_weekday"])
+    club_id = data.get("admin_club_id")
+    weekday_idx = data.get("admin_club_slot_weekday")
+    if not isinstance(club_id, int) or not isinstance(weekday_idx, int):
+        await state.clear()
+        return await edit_or_answer(
+            callback,
+            "Club selection expired. Please reopen Clubs.",
+            reply_markup=admin_back_kb("admin_clubs"),
+        )
     await edit_or_answer(
         callback,
         f"Assign {WEEKDAYS[weekday_idx]} {hour:02d}:00 to this club?",
@@ -270,22 +312,34 @@ async def admin_club_slot_confirm(callback: types.CallbackQuery, state: FSMConte
     if not await check_admin_callback(callback):
         return
     await safe_answer_callback(callback)
-    _, _, _, _, club_id_s, weekday_s, hour_s = callback.data.split("_")
-    club_id = int(club_id_s)
-    weekday_idx = int(weekday_s)
-    hour = int(hour_s)
+    try:
+        _, _, _, _, club_id_s, weekday_s, hour_s = callback.data.split("_")
+        club_id = int(club_id_s)
+        weekday_idx = int(weekday_s)
+        hour = int(hour_s)
+    except (ValueError, IndexError):
+        await state.clear()
+        return await edit_or_answer(
+            callback,
+            "Could not assign weekly slot.",
+            reply_markup=admin_back_kb("admin_clubs"),
+        )
     async with AsyncSessionLocal() as db:
-        status, _slot = await assign_weekly_slot_to_club(
+        result = await reserve_weekly_slot(
             db,
-            club_id=club_id,
             weekday=weekday_idx,
             hour=hour,
+            club_id=club_id,
         )
     await state.clear()
-    if status != "assigned":
+    if result.status != "assigned" or result.slot is None:
         return await edit_or_answer(
             callback,
             "Could not assign weekly slot.",
             reply_markup=admin_back_kb(f"admin_club_view_{club_id}"),
         )
+    await notify_weekly_slot_bookings_cancelled(
+        getattr(callback, "bot", None),
+        result.cancelled_bookings,
+    )
     return await _render_club_detail(callback, club_id)

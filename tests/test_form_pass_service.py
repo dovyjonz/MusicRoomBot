@@ -33,6 +33,9 @@ class _RecordingDb:
         self.commit = AsyncMock()
         self.refresh = AsyncMock()
 
+    async def scalars(self, statement):
+        return self.results.pop(0)
+
     async def execute(self, statement):
         return _ExecuteResult(self.results.pop(0))
 
@@ -85,7 +88,7 @@ class FormPassGrantTests(IsolatedAsyncioTestCase):
         user = User(id=1, tg_user_id=10, tg_username="oldjane", full_name="Jane Doe")
         user.allowed = False
         user.banned = False
-        db = _RecordingDb([placeholder], [user])
+        db = _RecordingDb([placeholder], [user], [], [])
 
         result = await grant_form_pass_access(
             db,
@@ -110,3 +113,21 @@ class FormPassGrantTests(IsolatedAsyncioTestCase):
         self.assertEqual(result.status, "not_found")
         self.assertIsNone(result.user)
         db.commit.assert_not_awaited()
+
+    async def test_blocked_grants_preserve_placeholders(self):
+        for status in ("banned", "already_allowed"):
+            placeholder = User(id=2, tg_username="new", full_name=None)
+            user = User(
+                id=1,
+                tg_user_id=10,
+                tg_username="old",
+                full_name="Jane",
+                banned=status == "banned",
+                allowed=status == "already_allowed",
+            )
+            db = _RecordingDb([placeholder], [user])
+            result = await grant_form_pass_access(db, username="new", full_name="Jane")
+            self.assertEqual(result.status, status)
+            self.assertEqual(user.tg_username, "old")
+            self.assertFalse(db.deleted)
+            db.commit.assert_not_awaited()

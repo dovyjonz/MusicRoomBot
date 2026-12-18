@@ -7,7 +7,9 @@ from app.bot.handlers.admin_config_messages import (
 )
 from app.bot.handlers.admin_shared import (
     AdminInputStates,
+    consume_admin_preview,
     render_config_menu,
+    save_admin_preview,
 )
 from app.bot.keyboards.admin_inline_kb import (
     admin_back_kb,
@@ -19,9 +21,12 @@ from app.bot.keyboards.admin_inline_kb import (
     working_hours_weekday_kb,
 )
 from app.bot.markdown import MARKDOWN_PARSE_MODE
-from app.bot.ui import edit_or_answer
+from app.bot.ui import edit_or_answer, safe_answer_callback
 from app.core.database import AsyncSessionLocal
-from app.services.config_runtime import DEFAULTS, get_runtime_config
+from app.services.config_runtime import (
+    OPTIONAL_INT_CONFIG_KEYS,
+    get_runtime_config,
+)
 from app.services.config_service import get_working_hours, set_config_value
 
 NUMERIC_PRESETS = {
@@ -44,7 +49,9 @@ CHAT_ID_LABELS = {
 NUMERIC_PRESET_SUFFIXES = {"limit", "length", "hours", "minutes", "radius"}
 
 
-def _config_next_kb(*, action_text: str = "Change another setting", action_data: str = "admin_cfg"):
+def _config_next_kb(
+    *, action_text: str = "Change another setting", action_data: str = "admin_cfg"
+):
     return admin_next_actions_kb(
         [(action_text, action_data)],
         back_data="admin_cfg",
@@ -101,6 +108,7 @@ async def _handle_numeric_config(callback, state, data: str):
 
 async def _handle_chat_ids(callback, state, data: str):
     if data == "admin_cfg_chat_ids":
+        await state.clear()
         return await edit_or_answer(
             callback,
             "Chat IDs\n\nChoose a setting.",
@@ -113,7 +121,7 @@ async def _handle_chat_ids(callback, state, data: str):
     key = data.removeprefix("admin_cfg_chat_")
     current = await get_runtime_config(key)
     label = CHAT_ID_LABELS.get(key, key.replace("_", " ").title())
-    clear_hint = " Send `none` to clear." if DEFAULTS.get(key) is None else ""
+    clear_hint = " Send `none` to clear." if key in OPTIONAL_INT_CONFIG_KEYS else ""
     await state.set_state(AdminInputStates.waiting_custom_value)
     await state.update_data(
         admin_action="cfg_chat_id",
@@ -130,6 +138,7 @@ async def _handle_chat_ids(callback, state, data: str):
 
 async def _handle_working_hours(callback, state, data: str):
     if data == "admin_cfg_working_hours":
+        await state.clear()
         return await edit_or_answer(
             callback,
             "Working hours\n\nChoose a weekday.",
@@ -137,9 +146,12 @@ async def _handle_working_hours(callback, state, data: str):
         )
 
     if data.startswith("admin_cfg_hours_"):
+        await state.clear()
         weekday_idx = int(data.split("_")[3])
         async with AsyncSessionLocal() as db:
-            current_start, current_end = await get_working_hours(db, WEEKDAYS[weekday_idx])
+            current_start, current_end = await get_working_hours(
+                db, WEEKDAYS[weekday_idx]
+            )
         return await edit_or_answer(
             callback,
             build_working_hours_prompt(weekday_idx, current_start, current_end),
@@ -152,11 +164,18 @@ async def _handle_working_hours(callback, state, data: str):
         weekday_idx = int(weekday_s)
         start = int(start_s)
         end = int(end_s)
+        confirm_data = await save_admin_preview(
+            state,
+            "admin_cfg_hoursconfirm",
+            admin_weekday_idx=weekday_idx,
+            admin_working_start=start,
+            admin_working_end=end,
+        )
         return await edit_or_answer(
             callback,
             build_working_hours_confirm_text(weekday_idx, start, end),
             reply_markup=admin_confirm_kb(
-                f"admin_cfg_hoursconfirm_{weekday_idx}_{start}_{end}",
+                confirm_data,
                 "admin_cfg",
             ),
             parse_mode=MARKDOWN_PARSE_MODE,
@@ -164,11 +183,10 @@ async def _handle_working_hours(callback, state, data: str):
 
     if data.startswith("admin_cfg_hourscustom_"):
         weekday_idx = int(data.split("_")[3])
-        await state.set_state(AdminInputStates.waiting_working_hours)
-        await state.update_data(
-            admin_action="cfg_working_hours",
-            admin_weekday_idx=weekday_idx,
+        await state.set_data(
+            {"admin_action": "cfg_working_hours", "admin_weekday_idx": weekday_idx}
         )
+        await state.set_state(AdminInputStates.waiting_working_hours)
         return await edit_or_answer(
             callback,
             (
@@ -178,11 +196,20 @@ async def _handle_working_hours(callback, state, data: str):
             reply_markup=admin_back_kb("admin_cfg"),
         )
 
-    if data.startswith("admin_cfg_hoursconfirm_"):
-        _, _, _, weekday_s, start_s, end_s = data.split("_")
-        weekday_idx = int(weekday_s)
-        start = int(start_s)
-        end = int(end_s)
+    return None
+
+
+async def handle_admin_config_callback(callback, state, data: str):
+    custom_hours = data == "admin_cfg_hours_confirm_state" or data.startswith(
+        "admin_cfg_hours_confirm_state_"
+    )
+    if custom_hours or data.startswith("admin_cfg_hoursconfirm_"):
+        draft = await consume_admin_preview(callback, state)
+        if draft is None:
+            return
+        weekday_idx = draft["admin_weekday_idx"]
+        start = draft["admin_working_start"]
+        end = draft["admin_working_end"]
         async with AsyncSessionLocal() as db:
             await set_config_value(
                 db,
@@ -192,16 +219,30 @@ async def _handle_working_hours(callback, state, data: str):
         return await edit_or_answer(
             callback,
             f"Working hours for {WEEKDAYS[weekday_idx]} updated to {start}:00 - {end}:00",
-            reply_markup=_config_next_kb(
+            reply_markup=admin_back_kb("admin_cfg")
+            if custom_hours
+            else _config_next_kb(
                 action_text="Change working hours",
                 action_data="admin_cfg_working_hours",
             ),
         )
 
-    return None
+    if data == "admin_cfg_rules_confirm" or data.startswith("admin_cfg_rules_confirm_"):
+        draft = await consume_admin_preview(callback, state)
+        if draft is None:
+            return
+        async with AsyncSessionLocal() as db:
+            await set_config_value(db, "rules_text", draft["admin_rules_preview"])
+        return await edit_or_answer(
+            callback,
+            "Rules updated successfully.",
+            reply_markup=_config_next_kb(
+                action_text="Edit rules again",
+                action_data="admin_cfg_rules",
+            ),
+        )
 
-
-async def handle_admin_config_callback(callback, state, data: str):
+    await safe_answer_callback(callback)
     numeric_response = await _handle_numeric_config(callback, state, data)
     if numeric_response is not None:
         return numeric_response
@@ -226,7 +267,7 @@ async def handle_admin_config_callback(callback, state, data: str):
     if data == "admin_cfg_rules":
         current = await get_runtime_config("rules_text")
         await state.set_state(AdminInputStates.waiting_rules)
-        await state.update_data(admin_action="cfg_rules")
+        await state.set_data({"admin_action": "cfg_rules"})
         return await edit_or_answer(
             callback,
             f"Rules\n\nCurrent rules:\n{current}\n\nSend the new rules text.",
@@ -247,28 +288,8 @@ async def handle_admin_config_callback(callback, state, data: str):
             reply_markup=admin_back_kb("admin_cfg"),
         )
 
-    if data == "admin_cfg_rules_confirm":
-        rules_text = (await state.get_data()).get("admin_rules_preview")
-        if not rules_text:
-            await state.clear()
-            return await edit_or_answer(
-                callback,
-                "Rules update expired.",
-                reply_markup=admin_back_kb("admin_cfg"),
-            )
-        async with AsyncSessionLocal() as db:
-            await set_config_value(db, "rules_text", rules_text)
-        await state.clear()
-        return await edit_or_answer(
-            callback,
-            "Rules updated successfully.",
-            reply_markup=_config_next_kb(
-                action_text="Edit rules again",
-                action_data="admin_cfg_rules",
-            ),
-        )
-
     if data == "admin_cfg":
+        await state.clear()
         return await render_config_menu(callback)
 
     return None

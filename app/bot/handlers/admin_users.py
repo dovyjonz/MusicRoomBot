@@ -1,31 +1,26 @@
 # app/bot/handlers/admin_users.py
 from aiogram import F, Router, types
-from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 
 from app.bot.handlers.admin_shared import (
+    LEGACY_MENU_TEXT,
+    USERS_PER_PAGE,
     AdminInputStates,
     check_admin_and_reply,
     check_admin_callback,
     format_user_page,
-    get_user_by_username,
+    parse_user_id,
     prompt_for_text,
     render_user_page,
     render_user_summary,
+    user_display_name,
     user_list_kb,
 )
 from app.bot.handlers.admin_user_messages import (
     add_admin_prompt_text,
-    added_admin_text,
     admins_list_text,
     admins_menu_text,
-    ban_confirm_text,
-    banned_user_text,
-    delete_confirm_text,
-    deleted_user_text,
     find_user_prompt_text,
-    revoked_access_text,
-    unallow_confirm_text,
     user_list_empty_text,
 )
 from app.bot.keyboards.admin_inline_kb import (
@@ -34,18 +29,22 @@ from app.bot.keyboards.admin_inline_kb import (
     admin_confirm_kb,
     admin_next_actions_kb,
 )
-from app.bot.markdown import MARKDOWN_PARSE_MODE
+from app.bot.markdown import MARKDOWN_PARSE_MODE, markdown_display
 from app.bot.ui import edit_or_answer, safe_answer_callback
 from app.core.database import AsyncSessionLocal
+from app.models.user import User
 from app.services.admin_service import list_admins
 from app.services.admin_user_commands import (
+    ALREADY_BANNED,
+    AMBIGUOUS_USERNAME,
+    BANNED_ADMIN,
     AddAdminResult,
-    add_admin_by_username,
-    allow_user,
-    ban_user,
-    delete_user_by_username,
-    revoke_user_access,
-    unban_user,
+    add_admin_by_id,
+    allow_user_by_id,
+    ban_user_by_id,
+    delete_user_by_id,
+    revoke_user_access_by_id,
+    unban_user_by_id,
 )
 from app.services.invite_service import send_access_granted_dm
 from app.services.kick_service import kick_from_members_chat
@@ -80,7 +79,25 @@ def _admins_next_kb():
     )
 
 
-@router.message(Command("unban_all_users"))
+def _confirm_text(action: str, user: User) -> str:
+    display = markdown_display(user_display_name(user), fallback="user")
+    if action == "delete":
+        return (
+            f"⚠️ *Delete {display}?*\n\n"
+            "This removes their bookings, swap offers, and user record.\n\n"
+            "This cannot be undone."
+        )
+    if action == "unallow":
+        return (
+            f"⚠️ *Revoke access for {display}?*\n\n"
+            "They will be removed from the members chat."
+        )
+    return (
+        f"🔴 *Ban {display}?*\n\n"
+        "This revokes access and removes them from the members chat."
+    )
+
+
 async def cmd_unban_all_users(message: types.Message):
     if not await check_admin_and_reply(message):
         return
@@ -117,10 +134,11 @@ async def admin_users_unban_all_confirm(callback: types.CallbackQuery):
 
 
 @router.callback_query(F.data == "admin_users_admins")
-async def admin_admins_menu(callback: types.CallbackQuery):
+async def admin_admins_menu(callback: types.CallbackQuery, state: FSMContext):
     if not await check_admin_callback(callback):
         return
     await safe_answer_callback(callback)
+    await state.clear()
     await edit_or_answer(
         callback,
         admins_menu_text(),
@@ -175,14 +193,21 @@ async def admin_users_find(callback: types.CallbackQuery, state: FSMContext):
     )
 
 
-@router.callback_query(F.data.startswith("admin_users_view_"))
-async def admin_users_view(callback: types.CallbackQuery):
+@router.callback_query(F.data.startswith("admin_u_view_"))
+async def admin_u_view(callback: types.CallbackQuery, state: FSMContext):
     if not await check_admin_callback(callback):
         return
     await safe_answer_callback(callback)
-    username = callback.data.removeprefix("admin_users_view_")
+    await state.clear()
+    user_id = parse_user_id(callback.data.removeprefix("admin_u_view_"))
+    if user_id is None:
+        return await edit_or_answer(
+            callback,
+            LEGACY_MENU_TEXT,
+            reply_markup=admin_back_kb("admin_users"),
+        )
     async with AsyncSessionLocal() as db:
-        user = await get_user_by_username(db, username)
+        user = await db.get(User, user_id)
     if user is None:
         return await edit_or_answer(
             callback,
@@ -192,209 +217,270 @@ async def admin_users_view(callback: types.CallbackQuery):
     await render_user_summary(callback, user)
 
 
-@router.callback_query(F.data == "admin_users_list")
-async def admin_users_list_menu(callback: types.CallbackQuery):
+@router.callback_query(F.data.startswith("admin_u_act_"))
+async def admin_u_act(callback: types.CallbackQuery):
     if not await check_admin_callback(callback):
         return
     await safe_answer_callback(callback)
+    payload = callback.data.removeprefix("admin_u_act_")
+    action, _, id_part = payload.rpartition("_")
+    user_id = parse_user_id(id_part)
+    if user_id is None:
+        return await edit_or_answer(
+            callback,
+            LEGACY_MENU_TEXT,
+            reply_markup=admin_back_kb("admin_users"),
+        )
+    granted: User | None = None
     async with AsyncSessionLocal() as db:
-        users = await list_users(db)
-    await edit_or_answer(
-        callback,
-        format_user_page(users, 1) if users else user_list_empty_text(),
-        reply_markup=user_list_kb(1, (len(users) - 1) // 50 + 1 if users else 1),
-        parse_mode=MARKDOWN_PARSE_MODE if not users else None,
-    )
-
-
-@router.callback_query(F.data.startswith("userlist_prev_"))
-async def userlist_prev(callback: types.CallbackQuery):
-    page = int(callback.data.split("_")[2])
-    await render_user_page(callback, page)
-    await callback.answer()
-
-
-@router.callback_query(F.data.startswith("userlist_next_"))
-async def userlist_next(callback: types.CallbackQuery):
-    page = int(callback.data.split("_")[2])
-    await render_user_page(callback, page)
-    await callback.answer()
-
-
-@router.callback_query(F.data == "userlist_close")
-async def userlist_close(callback: types.CallbackQuery):
-    await callback.message.delete()
-    await callback.answer()
-
-
-@router.callback_query(F.data.startswith("admin_users_allow_direct_"))
-@router.callback_query(F.data.startswith("admin_users_unallow_direct_"))
-@router.callback_query(F.data.startswith("admin_users_ban_direct_"))
-@router.callback_query(F.data.startswith("admin_users_unban_direct_"))
-@router.callback_query(F.data.startswith("admin_users_delete_direct_"))
-async def admin_users_direct_action(callback: types.CallbackQuery):
-    if not await check_admin_callback(callback):
-        return
-    await safe_answer_callback(callback)
-    action = ""
-    username = ""
-    for candidate in ("allow", "unallow", "ban", "unban", "delete"):
-        prefix = f"admin_users_{candidate}_direct_"
-        if callback.data.startswith(prefix):
-            action = candidate
-            username = callback.data.removeprefix(prefix)
-            break
-
-    if action == "delete":
-        return await edit_or_answer(
-            callback,
-            delete_confirm_text(username),
-            reply_markup=admin_confirm_kb(
-                f"admin_users_confirm_delete_{username}",
-                f"admin_users_view_{username}",
-            ),
-            parse_mode=MARKDOWN_PARSE_MODE,
-        )
-    if action == "unallow":
-        return await edit_or_answer(
-            callback,
-            unallow_confirm_text(username),
-            reply_markup=admin_confirm_kb(
-                f"admin_users_confirm_unallow_{username}",
-                f"admin_users_view_{username}",
-            ),
-            parse_mode=MARKDOWN_PARSE_MODE,
-        )
-    if action == "ban":
-        return await edit_or_answer(
-            callback,
-            ban_confirm_text(username),
-            reply_markup=admin_confirm_kb(
-                f"admin_users_confirm_ban_{username}",
-                f"admin_users_view_{username}",
-            ),
-            parse_mode=MARKDOWN_PARSE_MODE,
-        )
-
-    async with AsyncSessionLocal() as db:
-        if action == "allow":
-            user = await allow_user(db, username)
-        elif action == "unban":
-            user = await unban_user(db, username)
-        else:
-            user = None
+        user = await db.get(User, user_id)
         if user is None:
             return await edit_or_answer(
                 callback,
                 "User not found.",
                 reply_markup=admin_back_kb("admin_users"),
             )
+        if action in {"delete", "unallow", "ban"}:
+            return await edit_or_answer(
+                callback,
+                _confirm_text(action, user),
+                reply_markup=admin_confirm_kb(
+                    f"admin_u_confirm_{action}_{user_id}",
+                    f"admin_u_view_{user_id}",
+                ),
+                parse_mode=MARKDOWN_PARSE_MODE,
+            )
         if action == "allow":
-            await send_access_granted_dm(callback.bot, user.tg_user_id)
-        return await render_user_summary(callback, user)
-
-
-@router.callback_query(F.data.startswith("admin_users_confirm_delete_"))
-async def admin_users_confirm_delete(callback: types.CallbackQuery):
-    if not await check_admin_callback(callback):
-        return
-    await safe_answer_callback(callback)
-    username = callback.data.removeprefix("admin_users_confirm_delete_")
-    async with AsyncSessionLocal() as db:
-        deleted = await delete_user_by_username(db, username)
-        if not deleted:
-            return await edit_or_answer(
-                callback,
-                "User not found.",
-                reply_markup=admin_back_kb("admin_users"),
-            )
-    await edit_or_answer(
+            updated = await allow_user_by_id(db, user_id)
+            if updated is None:
+                return await edit_or_answer(
+                    callback,
+                    "User not found.",
+                    reply_markup=admin_back_kb("admin_users"),
+                )
+            granted = updated
+        elif action == "unban":
+            updated = await unban_user_by_id(db, user_id)
+            if updated is None:
+                return await edit_or_answer(
+                    callback,
+                    "User not found.",
+                    reply_markup=admin_back_kb("admin_users"),
+                )
+            return await render_user_summary(callback, updated)
+    # Telegram I/O runs after the session is closed so it never holds a connection.
+    if granted is not None:
+        if granted.tg_user_id is not None:
+            await send_access_granted_dm(callback.bot, granted.tg_user_id)
+        return await render_user_summary(callback, granted)
+    return await edit_or_answer(
         callback,
-        deleted_user_text(username),
-        reply_markup=_users_next_kb(),
-        parse_mode=MARKDOWN_PARSE_MODE,
+        "User not found.",
+        reply_markup=admin_back_kb("admin_users"),
     )
 
 
-@router.callback_query(F.data.startswith("admin_users_confirm_unallow_"))
-async def admin_users_confirm_unallow(callback: types.CallbackQuery):
+@router.callback_query(F.data.startswith("admin_u_confirm_"))
+async def admin_u_confirm(callback: types.CallbackQuery, state: FSMContext):
     if not await check_admin_callback(callback):
         return
     await safe_answer_callback(callback)
-    username = callback.data.removeprefix("admin_users_confirm_unallow_")
-    async with AsyncSessionLocal() as db:
-        result = await revoke_user_access(db, username)
-        if not result.user_found:
+    await state.clear()
+    payload = callback.data.removeprefix("admin_u_confirm_")
+    action, _, id_part = payload.rpartition("_")
+    user_id = parse_user_id(id_part)
+    if user_id is None:
+        return await edit_or_answer(
+            callback,
+            LEGACY_MENU_TEXT,
+            reply_markup=admin_back_kb("admin_users"),
+        )
+
+    if action == "addadmin":
+        async with AsyncSessionLocal() as db:
+            add_result = await add_admin_by_id(db, user_id)
+            user = await db.get(User, user_id)
+        display = markdown_display(user_display_name(user, fallback="user"))
+        if add_result is AddAdminResult.USER_BANNED:
             return await edit_or_answer(
                 callback,
-                "User not found.",
-                reply_markup=admin_back_kb("admin_users"),
-            )
-    if result.tg_user_id is not None:
-        await kick_from_members_chat(callback.bot, result.tg_user_id)
-    await edit_or_answer(
-        callback,
-        revoked_access_text(username),
-        reply_markup=_users_next_kb(),
-        parse_mode=MARKDOWN_PARSE_MODE,
-    )
-
-
-@router.callback_query(F.data.startswith("admin_users_confirm_ban_"))
-async def admin_users_confirm_ban(callback: types.CallbackQuery):
-    if not await check_admin_callback(callback):
-        return
-    await safe_answer_callback(callback)
-    username = callback.data.removeprefix("admin_users_confirm_ban_")
-    async with AsyncSessionLocal() as db:
-        result = await ban_user(db, username=username, bot=callback.bot, reason=None)
-        if not result.user_found or result.ban_result is None:
-            return await edit_or_answer(
-                callback,
-                "User not found.",
-                reply_markup=admin_back_kb("admin_users"),
-            )
-    ban_result = result.ban_result
-    await edit_or_answer(
-        callback,
-        banned_user_text(username)
-        + f"\nBan #{ban_result.ban_count}: {ban_result.duration_months} month(s)."
-        + f"\nUntil: {format_effective_unban_at(ban_result.banned_until)}",
-        reply_markup=_users_next_kb(),
-        parse_mode=MARKDOWN_PARSE_MODE,
-    )
-
-
-@router.callback_query(F.data.startswith("admin_users_confirm_addadmin_"))
-async def admin_users_confirm_add_admin(callback: types.CallbackQuery):
-    if not await check_admin_callback(callback):
-        return
-    await safe_answer_callback(callback)
-    username = callback.data.removeprefix("admin_users_confirm_addadmin_")
-    async with AsyncSessionLocal() as db:
-        result = await add_admin_by_username(db, username)
-        if result is AddAdminResult.USER_NOT_FOUND:
-            return await edit_or_answer(
-                callback,
-                "User not found in database.",
+                BANNED_ADMIN,
                 reply_markup=admin_back_kb("admin_users_admins"),
             )
-        if result is AddAdminResult.USER_NOT_STARTED:
+        if add_result is AddAdminResult.ADDED:
             return await edit_or_answer(
                 callback,
-                "User must send /start before becoming admin.",
-                reply_markup=admin_back_kb("admin_users_admins"),
+                f"✅ *Admin added*: {display}",
+                reply_markup=_admins_next_kb(),
+                parse_mode=MARKDOWN_PARSE_MODE,
             )
-        if result is AddAdminResult.ALREADY_ADMIN:
+        if add_result is AddAdminResult.ALREADY_ADMIN:
             return await edit_or_answer(
                 callback,
                 "This user is already an admin.",
                 reply_markup=admin_back_kb("admin_users_admins"),
             )
-    await edit_or_answer(
+        if add_result is AddAdminResult.USER_NOT_STARTED:
+            return await edit_or_answer(
+                callback,
+                "User must send /start before becoming admin.",
+                reply_markup=admin_back_kb("admin_users_admins"),
+            )
+        return await edit_or_answer(
+            callback,
+            "User not found in database.",
+            reply_markup=admin_back_kb("admin_users_admins"),
+        )
+
+    revoked = False
+    revoked_tg_user_id: int | None = None
+    async with AsyncSessionLocal() as db:
+        user = await db.get(User, user_id)
+        if user is None:
+            return await edit_or_answer(
+                callback,
+                "User not found.",
+                reply_markup=admin_back_kb("admin_users"),
+            )
+        display = markdown_display(user_display_name(user, fallback="user"))
+
+        if action == "delete":
+            from_user = callback.from_user
+            same_username = bool(
+                getattr(from_user, "username", None)
+                and user.tg_username
+                and user.tg_username.lower() == from_user.username.lower()
+            )
+            if user.tg_user_id == from_user.id or same_username:
+                return await edit_or_answer(
+                    callback,
+                    "You cannot delete yourself.",
+                    reply_markup=admin_back_kb(f"admin_u_view_{user_id}"),
+                )
+            deleted = await delete_user_by_id(db, user_id)
+            if not deleted:
+                return await edit_or_answer(
+                    callback,
+                    "User not found.",
+                    reply_markup=admin_back_kb("admin_users"),
+                )
+            return await edit_or_answer(
+                callback,
+                f"🗑 *Deleted*: {display} and all related data removed.",
+                reply_markup=_users_next_kb(),
+                parse_mode=MARKDOWN_PARSE_MODE,
+            )
+
+        if action == "unallow":
+            revoke_result = await revoke_user_access_by_id(db, user_id)
+            if not revoke_result.user_found:
+                return await edit_or_answer(
+                    callback,
+                    "User not found.",
+                    reply_markup=admin_back_kb("admin_users"),
+                )
+            revoked = True
+            revoked_tg_user_id = revoke_result.tg_user_id
+
+        elif action == "ban":
+            ban_user_result = await ban_user_by_id(
+                db, user_id, bot=callback.bot, reason=None
+            )
+            ban_result = ban_user_result.ban_result
+            if ban_result is None:
+                message = {
+                    "already_banned": ALREADY_BANNED,
+                    "ambiguous": AMBIGUOUS_USERNAME,
+                }.get(ban_user_result.status, "User not found.")
+                return await edit_or_answer(
+                    callback,
+                    message,
+                    reply_markup=admin_back_kb(f"admin_u_view_{user_id}"),
+                )
+            return await edit_or_answer(
+                callback,
+                f"🔴 *Banned*: {display}\n"
+                f"Ban #{ban_result.ban_count}: {ban_result.duration_months} month(s).\n"
+                f"Until: {format_effective_unban_at(ban_result.banned_until)}",
+                reply_markup=_users_next_kb(),
+                parse_mode=MARKDOWN_PARSE_MODE,
+            )
+
+    # Telegram I/O runs after the session is closed so it never holds a connection.
+    if revoked:
+        if revoked_tg_user_id is not None:
+            await kick_from_members_chat(callback.bot, revoked_tg_user_id)
+        return await edit_or_answer(
+            callback,
+            f"🚫 *Access revoked*: {display}",
+            reply_markup=_users_next_kb(),
+            parse_mode=MARKDOWN_PARSE_MODE,
+        )
+    return await edit_or_answer(
         callback,
-        added_admin_text(username),
-        reply_markup=_admins_next_kb(),
-        parse_mode=MARKDOWN_PARSE_MODE,
+        "Unsupported admin action.",
+        reply_markup=admin_back_kb("admin_users"),
     )
 
+
+@router.callback_query(F.data == "admin_users_list")
+async def admin_users_list_menu(callback: types.CallbackQuery, state: FSMContext):
+    if not await check_admin_callback(callback):
+        return
+    await safe_answer_callback(callback)
+    await state.clear()
+    async with AsyncSessionLocal() as db:
+        users = await list_users(db)
+    await edit_or_answer(
+        callback,
+        format_user_page(users, 1) if users else user_list_empty_text(),
+        reply_markup=user_list_kb(
+            1, (len(users) - 1) // USERS_PER_PAGE + 1 if users else 1
+        ),
+        parse_mode=MARKDOWN_PARSE_MODE if not users else None,
+    )
+
+
+@router.callback_query(F.data.startswith("userlist_prev_"))
+async def userlist_prev(callback: types.CallbackQuery):
+    if not await check_admin_callback(callback):
+        return
+    page = int(callback.data.split("_")[2])
+    await render_user_page(callback, page)
+    await safe_answer_callback(callback)
+
+
+@router.callback_query(F.data.startswith("userlist_next_"))
+async def userlist_next(callback: types.CallbackQuery):
+    if not await check_admin_callback(callback):
+        return
+    page = int(callback.data.split("_")[2])
+    await render_user_page(callback, page)
+    await safe_answer_callback(callback)
+
+
+@router.callback_query(F.data == "userlist_close")
+async def userlist_close(callback: types.CallbackQuery):
+    if not await check_admin_callback(callback):
+        return
+    await safe_answer_callback(callback)
+    await callback.message.delete()
+
+
+@router.callback_query(F.data.startswith("admin_users_view_"))
+@router.callback_query(F.data.startswith("admin_users_allow_direct_"))
+@router.callback_query(F.data.startswith("admin_users_unallow_direct_"))
+@router.callback_query(F.data.startswith("admin_users_ban_direct_"))
+@router.callback_query(F.data.startswith("admin_users_unban_direct_"))
+@router.callback_query(F.data.startswith("admin_users_delete_direct_"))
+@router.callback_query(F.data.startswith("admin_users_confirm_"))
+async def admin_users_legacy_callback(callback: types.CallbackQuery, state: FSMContext):
+    if not await check_admin_callback(callback):
+        return
+    await safe_answer_callback(callback)
+    await state.clear()
+    await edit_or_answer(
+        callback,
+        LEGACY_MENU_TEXT,
+        reply_markup=admin_back_kb("admin_users"),
+    )

@@ -6,6 +6,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from sqlalchemy import select
 
+from app.bot.handlers.booking_guards import require_allowed_user
 from app.bot.handlers.booking_messages import build_booking_cancelled_text
 from app.bot.keyboards.inline_kb import (
     booking_detail_kb,
@@ -23,7 +24,7 @@ from app.bot.ui import (
 from app.core.database import AsyncSessionLocal
 from app.models.booking import Booking
 from app.models.user import User
-from app.services.booking_queries import get_user_bookings
+from app.services.booking_queries import get_visible_user_bookings
 from app.services.booking_service import (
     accept_gift_offer,
     decline_gift_offer,
@@ -43,6 +44,16 @@ class GiftBookingStates(StatesGroup):
     waiting_username = State()
 
 
+def _callback_id(data: str) -> int | None:
+    try:
+        value = int(
+            data.split("_", 3 if data.startswith("myb_confirm_cancel_") else 2)[-1]
+        )
+    except ValueError:
+        return None
+    return value if 0 < value <= 2147483647 else None
+
+
 async def _current_user(db, tg_user_id: int) -> User | None:
     return (
         await db.execute(select(User).where(User.tg_user_id == tg_user_id))
@@ -57,7 +68,7 @@ async def _render_bookings_hub(
     force_new: bool = False,
     note: str | None = None,
 ):
-    confirmed = await get_user_bookings(db, user.id)
+    confirmed = await get_visible_user_bookings(db, user.id)
     text = "🎸 *My bookings*\n\nSelect a booking to view details or cancel."
     if not confirmed:
         text = (
@@ -88,9 +99,6 @@ async def _render_bookings_hub(
     )
 
 
-@router.message(
-    F.text == "🎵 Book a slot"
-)  # This will be overridden by booking.py, but keeping it consistent
 @router.message(F.text == "🎸 My bookings")
 @router.message(F.text == "Cancel booking")
 async def my_bookings(message: types.Message):
@@ -131,7 +139,9 @@ async def my_bookings_back_new(callback: types.CallbackQuery, state: FSMContext)
 async def my_booking_detail(callback: types.CallbackQuery, state: FSMContext):
     await safe_answer_callback(callback)
     await state.clear()
-    booking_id = int(callback.data.split("_")[2])
+    booking_id = _callback_id(callback.data)
+    if booking_id is None:
+        return await edit_or_answer(callback, "Invalid or expired booking.")
 
     async with AsyncSessionLocal() as db:
         user = await _current_user(db, callback.from_user.id)
@@ -184,14 +194,16 @@ async def my_booking_detail(callback: types.CallbackQuery, state: FSMContext):
 @router.callback_query(F.data.startswith("myb_gift_"))
 async def gift_slot(callback: types.CallbackQuery, state: FSMContext):
     await safe_answer_callback(callback)
-    booking_id = int(callback.data.split("_")[2])
+    booking_id = _callback_id(callback.data)
+    if booking_id is None:
+        return await edit_or_answer(callback, "Invalid or expired booking.")
 
     async with AsyncSessionLocal() as db:
-        user = await _current_user(db, callback.from_user.id)
+        user = await require_allowed_user(
+            callback, db, callback.from_user.id, use_edit=True
+        )
         if not user:
-            return await edit_or_answer(
-                callback, "Account not found. Please send /start."
-            )
+            return
 
         booking = await db.get(Booking, booking_id)
         if not booking or booking.user_id != user.id:
@@ -224,6 +236,8 @@ async def gift_slot(callback: types.CallbackQuery, state: FSMContext):
 
 def _gift_error_text(status: str) -> str:
     messages = {
+        "ambiguous_username": "Several accounts use that username. Ask an admin for help.",
+        "giver_not_allowed": "You no longer have room access.",
         "invalid_username": "Send a Telegram username like @username.",
         "booking_not_found": "This booking is no longer available.",
         "past_booking": "Past bookings can't be gifted.",
@@ -276,7 +290,7 @@ async def _notify_gift_recipient(
         return
 
     slot_text = format_slot_text(booking.date, booking.hour)
-    giver_name = _display_username(giver)
+    giver_name = _display_username(giver) if giver.tg_username else _display_user(giver)
     try:
         await bot.send_message(
             recipient.tg_user_id,
@@ -301,7 +315,7 @@ async def _notify_gift_recipient(
         )
 
 
-@router.message(GiftBookingStates.waiting_username)
+@router.message(GiftBookingStates.waiting_username, F.text & ~F.text.startswith("/"))
 async def handle_gift_username(message: types.Message, state: FSMContext):
     data = await state.get_data()
     booking_id = data.get("gift_booking_id")
@@ -312,10 +326,12 @@ async def handle_gift_username(message: types.Message, state: FSMContext):
     username = message.text or ""
 
     async with AsyncSessionLocal() as db:
-        user = await _current_user(db, message.from_user.id)
+        user = await require_allowed_user(
+            message, db, message.from_user.id, use_edit=False
+        )
         if not user:
             await state.clear()
-            return await message.answer("Account not found. Please send /start.")
+            return
 
         result = await gift_booking_to_username(
             db,
@@ -325,7 +341,12 @@ async def handle_gift_username(message: types.Message, state: FSMContext):
         )
 
         if result.status != "pending":
-            if result.status in {"booking_not_found", "past_booking"}:
+            if result.status in {
+                "booking_not_found",
+                "past_booking",
+                "pending_offer_exists",
+                "giver_not_allowed",
+            }:
                 await state.clear()
             return await message.answer(_gift_error_text(result.status))
 
@@ -353,14 +374,16 @@ async def handle_gift_username(message: types.Message, state: FSMContext):
 @router.callback_query(F.data.startswith("gift_accept_"))
 async def handle_gift_accept(callback: types.CallbackQuery):
     await safe_answer_callback(callback)
-    offer_id = int(callback.data.split("_")[2])
+    offer_id = _callback_id(callback.data)
+    if offer_id is None:
+        return await edit_or_answer(callback, "Invalid or expired booking.")
 
     async with AsyncSessionLocal() as db:
-        user = await _current_user(db, callback.from_user.id)
+        user = await require_allowed_user(
+            callback, db, callback.from_user.id, use_edit=True
+        )
         if not user:
-            return await edit_or_answer(
-                callback, "Account not found. Please send /start."
-            )
+            return
 
         result = await accept_gift_offer(
             db,
@@ -379,6 +402,7 @@ async def handle_gift_accept(callback: types.CallbackQuery):
                 await callback.bot.send_message(
                     result.giver.tg_user_id,
                     f"✅ Your gift offer was accepted.\n\n⏰ {slot_text}",
+                    parse_mode="Markdown",
                 )
             except Exception:
                 log.exception(
@@ -396,14 +420,16 @@ async def handle_gift_accept(callback: types.CallbackQuery):
 @router.callback_query(F.data.startswith("gift_decline_"))
 async def handle_gift_decline(callback: types.CallbackQuery):
     await safe_answer_callback(callback)
-    offer_id = int(callback.data.split("_")[2])
+    offer_id = _callback_id(callback.data)
+    if offer_id is None:
+        return await edit_or_answer(callback, "Invalid or expired booking.")
 
     async with AsyncSessionLocal() as db:
-        user = await _current_user(db, callback.from_user.id)
+        user = await require_allowed_user(
+            callback, db, callback.from_user.id, use_edit=True
+        )
         if not user:
-            return await edit_or_answer(
-                callback, "Account not found. Please send /start."
-            )
+            return
 
         result = await decline_gift_offer(
             db,
@@ -423,7 +449,9 @@ async def handle_gift_decline(callback: types.CallbackQuery):
                 text = "↩️ Your gift offer was declined."
                 if slot_text:
                     text = f"{text}\n\n⏰ {slot_text}"
-                await callback.bot.send_message(result.giver.tg_user_id, text)
+                await callback.bot.send_message(
+                    result.giver.tg_user_id, text, parse_mode="Markdown"
+                )
             except Exception:
                 log.exception(
                     "Failed to notify gift giver about decline",
@@ -439,7 +467,9 @@ async def handle_gift_decline(callback: types.CallbackQuery):
 @router.callback_query(F.data.startswith("myb_cancel_"))
 async def cancel_slot(callback: types.CallbackQuery):
     await safe_answer_callback(callback)
-    booking_id = int(callback.data.split("_")[2])
+    booking_id = _callback_id(callback.data)
+    if booking_id is None:
+        return await edit_or_answer(callback, "Invalid or expired booking.")
 
     async with AsyncSessionLocal() as db:
         user = await _current_user(db, callback.from_user.id)
@@ -476,7 +506,9 @@ async def cancel_slot(callback: types.CallbackQuery):
 @router.callback_query(F.data.startswith("myb_confirm_cancel_"))
 async def confirm_cancel_slot(callback: types.CallbackQuery):
     await safe_answer_callback(callback)
-    booking_id = int(callback.data.split("_")[3])
+    booking_id = _callback_id(callback.data)
+    if booking_id is None:
+        return await edit_or_answer(callback, "Invalid or expired booking.")
 
     async with AsyncSessionLocal() as db:
         user = await _current_user(db, callback.from_user.id)
