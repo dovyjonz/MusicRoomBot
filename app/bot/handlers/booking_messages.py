@@ -8,8 +8,7 @@ def build_weekly_limit_text(bookings, weekly_limit: int) -> str:
         "*This week's bookings:*",
     ]
     lines.extend(
-        f"• {WEEKDAYS[item.date.weekday()]} · {item.hour:02d}:00"
-        for item in bookings
+        f"• {WEEKDAYS[item.date.weekday()]} · {item.hour:02d}:00" for item in bookings
     )
     lines += [
         "",
@@ -30,11 +29,7 @@ def build_pick_day_text(*, booked_count: int, weekly_limit: int, title: str) -> 
 
 
 def build_booking_success_text(slot_text: str) -> str:
-    return (
-        f"✅ *Booking confirmed*\n\n"
-        f"⏰ {slot_text}\n\n"
-        "Have a great session!"
-    )
+    return f"✅ *Booking confirmed*\n\n⏰ {slot_text}\n\nHave a great session!"
 
 
 def build_booking_success_two_slots_text(slot_text_1: str, slot_text_2: str) -> str:
@@ -50,5 +45,5 @@ def build_booking_cancelled_text(slot_text: str) -> str:
     return (
         f"❌ *Booking cancelled*\n\n"
         f"⏰ {slot_text}\n\n"
-        "Please cancel early whenever plans change — it helps others book."
+        "Please cancel early whenever plans change. It helps others book."
     )

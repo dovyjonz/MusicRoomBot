@@ -1,8 +1,8 @@
 # app/bot/ui.py
-from collections.abc import Awaitable
 from datetime import date
 
 from aiogram import types
+from aiogram.exceptions import TelegramBadRequest
 from sqlalchemy import select
 
 from app.bot.constants.dates import WEEKDAYS
@@ -27,12 +27,27 @@ async def edit_or_answer(
     reply_markup=None,
     parse_mode: str | None = None,
 ) -> types.Message:
-    message = target.message if isinstance(target, types.CallbackQuery) else target
+    if not isinstance(target, types.CallbackQuery):
+        return await target.answer(
+            text,
+            reply_markup=reply_markup,
+            parse_mode=parse_mode,
+        )
+
+    message = target.message
     if message is None:
         raise RuntimeError("Message target is unavailable")
 
     try:
         return await message.edit_text(
+            text,
+            reply_markup=reply_markup,
+            parse_mode=parse_mode,
+        )
+    except TelegramBadRequest as exc:
+        if "message is not modified" in str(exc):
+            return message  # type: ignore[return-value]
+        return await message.answer(
             text,
             reply_markup=reply_markup,
             parse_mode=parse_mode,
@@ -45,7 +60,9 @@ async def edit_or_answer(
         )
 
 
-async def safe_answer_callback(callback: types.CallbackQuery, text: str | None = None) -> None:
+async def safe_answer_callback(
+    callback: types.CallbackQuery, text: str | None = None
+) -> None:
     try:
         await callback.answer(text)
     except Exception:
@@ -61,25 +78,19 @@ async def get_main_menu_kb(db, tg_user_id: int):
 
     is_admin_user = await is_admin(db, tg_user_id)
     has_club_slots = await user_has_clubs(db, tg_user_id)
-    user = (await db.execute(select(User).where(User.tg_user_id == tg_user_id))).scalar_one_or_none()
+    user = (
+        await db.execute(select(User).where(User.tg_user_id == tg_user_id))
+    ).scalar_one_or_none()
 
     include_location = False
     if user:
         current_booking = await get_current_booking(db, user.id)
-        include_location = bool(current_booking and not current_booking.absence_reported)
+        include_location = bool(
+            current_booking and not current_booking.absence_reported
+        )
 
     return build_main_menu(
         is_admin=is_admin_user,
         include_location_button=include_location,
         has_club_slots=has_club_slots,
     )
-
-
-async def run_with_fallback(
-    primary: Awaitable[types.Message],
-    fallback: Awaitable[types.Message],
-) -> types.Message:
-    try:
-        return await primary
-    except Exception:
-        return await fallback

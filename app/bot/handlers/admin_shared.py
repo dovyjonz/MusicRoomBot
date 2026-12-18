@@ -1,4 +1,6 @@
 # app/bot/handlers/admin_shared.py
+from secrets import token_hex
+
 from aiogram import types
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -18,15 +20,29 @@ from app.bot.keyboards.admin_inline_kb import (
     admin_weekly_kb,
 )
 from app.bot.markdown import MARKDOWN_PARSE_MODE
-from app.bot.ui import edit_or_answer
+from app.bot.ui import edit_or_answer, safe_answer_callback
 from app.core.database import AsyncSessionLocal
 from app.models.booking import Booking
 from app.models.user import User
 from app.services.admin_service import is_admin
-from app.services.user_service import list_users
+from app.services.time_service import now_tz, slot_start, today_tz
+from app.services.user_service import find_user_by_username, list_users
 from app.services.warning_service import format_effective_unban_at
 
-USERS_PER_PAGE = 50
+USERS_PER_PAGE = 30
+LEGACY_MENU_TEXT = "This menu is outdated. Please reopen Users."
+
+CONFIG_INT_BOUNDS = {
+    "late_minutes": (1, 59),
+    "slot_length": (15, 240),
+    "weekly_limit": (1, 50),
+    "reminder_hours": (0, 24),
+}
+CONFIG_FLOAT_BOUNDS = {
+    "geo_radius": (10.0, 10000.0),
+    "geo_center_lat": (-90.0, 90.0),
+    "geo_center_lon": (-180.0, 180.0),
+}
 
 
 class BulkStates(StatesGroup):
@@ -48,7 +64,40 @@ class AdminInputStates(StatesGroup):
     waiting_club_leader_username = State()
 
 
+def parse_user_id(value: str) -> int | None:
+    try:
+        user_id = int(value)
+    except ValueError:
+        return None
+    return user_id if 1 <= user_id <= 2_147_483_647 else None
+
+
+async def save_admin_preview(state: FSMContext, prefix: str, **draft) -> str:
+    confirm_data = f"{prefix}_{token_hex(8)}"
+    await state.set_data({"admin_confirm_data": confirm_data, **draft})
+    await state.set_state(None)
+    return confirm_data
+
+
+async def consume_admin_preview(callback: types.CallbackQuery, state: FSMContext):
+    draft = await state.get_data()
+    if (
+        not callback.data
+        or draft.get("admin_confirm_data") != callback.data
+        or await state.get_state() is not None
+    ):
+        await callback.answer(
+            "This preview is outdated. Please start again.", show_alert=True
+        )
+        return None
+    await state.clear()
+    await safe_answer_callback(callback)
+    return draft
+
+
 async def check_admin_and_reply(message: types.Message) -> bool:
+    if message.from_user is None:
+        return False
     async with AsyncSessionLocal() as db:
         is_admin_user = await is_admin(db, message.from_user.id)
 
@@ -83,10 +132,8 @@ def extract_username(text: str) -> str | None:
 def canon_username(raw: str | None) -> str | None:
     if raw is None:
         return None
-    value = raw.strip()
-    if not value:
-        return None
-    return value.lstrip("@").lower()
+    value = raw.strip().lstrip("@").strip()
+    return value.lower() or None
 
 
 def parse_username_and_optional_name(text: str) -> tuple[str | None, str | None]:
@@ -126,9 +173,20 @@ def parse_username_input_and_optional_name(text: str) -> tuple[str | None, str |
 
 
 async def get_user_by_username(db, username: str) -> User | None:
-    return (
-        await db.execute(select(User).where(User.tg_username == username))
-    ).scalar_one_or_none()
+    from app.services.admin_user_commands import AmbiguousUsernameError
+
+    lookup = await find_user_by_username(db, username)
+    if lookup.status == "ambiguous":
+        raise AmbiguousUsernameError("ambiguous_username")
+    return lookup.user
+
+
+def user_display_name(user: User | None, fallback: str = "user") -> str:
+    if user is None:
+        return fallback
+    if user.tg_username:
+        return f"@{user.tg_username}"
+    return user.full_name or f"id={user.id}"
 
 
 async def find_users_by_full_name(db, query: str) -> list[User]:
@@ -217,14 +275,28 @@ async def render_bulk_menu(target: types.Message | types.CallbackQuery):
 
 
 async def render_user_summary(target: types.Message | types.CallbackQuery, user: User):
+    today = today_tz()
+    now = now_tz()
     async with AsyncSessionLocal() as db:
-        next_booking = (
-            await db.execute(
-                select(Booking)
-                .where(Booking.user_id == user.id)
-                .order_by(Booking.date, Booking.hour)
+        upcoming = (
+            (
+                await db.execute(
+                    select(Booking)
+                    .where(Booking.user_id == user.id, Booking.date >= today)
+                    .order_by(Booking.date, Booking.hour)
+                )
             )
-        ).scalars().first()
+            .scalars()
+            .all()
+        )
+    next_booking = next(
+        (
+            booking
+            for booking in upcoming
+            if slot_start(booking.date, booking.hour) > now
+        ),
+        None,
+    )
 
     next_text = (
         f"{WEEKDAYS[next_booking.date.weekday()]}, {next_booking.date} at {next_booking.hour:02d}:00"
@@ -246,7 +318,7 @@ async def render_user_summary(target: types.Message | types.CallbackQuery, user:
             f"Next booking: {next_text}"
         ),
         reply_markup=admin_user_actions_kb(
-            user.tg_username or "",
+            user.id,
             banned=bool(user.banned),
             allowed=bool(user.allowed),
         ),
@@ -293,10 +365,34 @@ def format_user_page(users, page: int):
     chunk = users[start:end]
     lines = [f"Users (page {page}/{(len(users) - 1) // USERS_PER_PAGE + 1}):\n"]
     for user in chunk:
-        uname = f"@{user.tg_username}" if user.tg_username else "(no username)"
-        fname = user.full_name or "(no name)"
-        lines.append(f"- {fname} {uname} — allowed={user.allowed}")
+        uname = (
+            f"@{str(user.tg_username)[:32]}" if user.tg_username else "(no username)"
+        )
+        fname = str(user.full_name or "(no name)")[:48]
+        lines.append(f"- {fname} {uname} - allowed={user.allowed}")
     return "\n".join(lines)
+
+
+def split_message_chunks(text: str, limit: int = 4000) -> list[str]:
+    if len(text) <= limit:
+        return [text]
+    chunks: list[str] = []
+    current = ""
+    for line in text.splitlines(keepends=True):
+        if len(line) > limit:
+            if current:
+                chunks.append(current)
+                current = ""
+            for start in range(0, len(line), limit):
+                chunks.append(line[start : start + limit])
+            continue
+        if len(current) + len(line) > limit:
+            chunks.append(current)
+            current = ""
+        current += line
+    if current:
+        chunks.append(current)
+    return chunks or [text[:limit]]
 
 
 async def render_user_page(target: types.CallbackQuery, page: int) -> None:

@@ -4,7 +4,11 @@ from aiogram import Router, types
 from aiogram.filters import Command
 
 from app.bot.constants.dates import WEEKDAYS
-from app.bot.handlers.admin_shared import check_admin_and_reply
+from app.bot.handlers.admin_shared import (
+    CONFIG_FLOAT_BOUNDS,
+    CONFIG_INT_BOUNDS,
+    check_admin_and_reply,
+)
 from app.core.database import AsyncSessionLocal
 from app.services.booking_service import weekly_reset
 from app.services.club_service import (
@@ -162,60 +166,65 @@ async def _set_float_config(
 
 @router.message(Command("set_geo_radius"))
 async def cmd_set_geo_radius(message: types.Message):
+    minimum, maximum = CONFIG_FLOAT_BOUNDS["geo_radius"]
     await _set_float_config(
         message,
         key="geo_radius",
         usage="Usage: /set_geo_radius <meters>",
-        minimum=10,
-        maximum=10000,
+        minimum=minimum,
+        maximum=maximum,
         suffix=" meters",
     )
 
 
 @router.message(Command("set_late_minutes"))
 async def cmd_set_late_minutes(message: types.Message):
+    minimum, maximum = CONFIG_INT_BOUNDS["late_minutes"]
     await _set_int_config(
         message,
         key="late_minutes",
         usage="Usage: /set_late_minutes <minutes>",
-        minimum=0,
-        maximum=1440,
+        minimum=minimum,
+        maximum=maximum,
         suffix=" min",
     )
 
 
 @router.message(Command("set_reminder_hours"))
 async def cmd_set_reminder_hours(message: types.Message):
+    minimum, maximum = CONFIG_INT_BOUNDS["reminder_hours"]
     await _set_int_config(
         message,
         key="reminder_hours",
         usage="Usage: /set_reminder_hours <hours>",
-        minimum=0,
-        maximum=168,
+        minimum=minimum,
+        maximum=maximum,
         suffix=" hours",
     )
 
 
 @router.message(Command("set_weekly_limit"))
 async def cmd_set_weekly_limit(message: types.Message):
+    minimum, maximum = CONFIG_INT_BOUNDS["weekly_limit"]
     await _set_int_config(
         message,
         key="weekly_limit",
         usage="Usage: /set_weekly_limit <n>",
-        minimum=0,
-        maximum=100,
+        minimum=minimum,
+        maximum=maximum,
         suffix="",
     )
 
 
 @router.message(Command("set_slot_length"))
 async def cmd_set_slot_length(message: types.Message):
+    minimum, maximum = CONFIG_INT_BOUNDS["slot_length"]
     await _set_int_config(
         message,
         key="slot_length",
         usage="Usage: /set_slot_length <minutes>",
-        minimum=10,
-        maximum=480,
+        minimum=minimum,
+        maximum=maximum,
         suffix=" minutes",
     )
 
@@ -229,8 +238,15 @@ async def _set_chat_id_config(message: types.Message, *, key: str, usage: str) -
         await message.answer(usage)
         return
 
+    raw_value = parts[1].strip()
+    if raw_value.lower() in {"", "none"}:
+        async with AsyncSessionLocal() as db:
+            await set_config_value(db, key, "")
+        await message.answer(f"{key} cleared.")
+        return
+
     try:
-        value = int(parts[1])
+        value = int(raw_value)
     except ValueError:
         await message.answer(f"{key} must be numeric.")
         return
@@ -251,11 +267,13 @@ async def cmd_set_geocenter(message: types.Message):
         await message.answer("Usage: /set_geocenter <lat> <lon>")
         return
 
-    lat, lat_error = parse_float(parts[1], minimum=-90, maximum=90)
+    lat_min, lat_max = CONFIG_FLOAT_BOUNDS["geo_center_lat"]
+    lon_min, lon_max = CONFIG_FLOAT_BOUNDS["geo_center_lon"]
+    lat, lat_error = parse_float(parts[1], minimum=lat_min, maximum=lat_max)
     if lat_error:
         await message.answer("Invalid lat: " + lat_error)
         return
-    lon, lon_error = parse_float(parts[2], minimum=-180, maximum=180)
+    lon, lon_error = parse_float(parts[2], minimum=lon_min, maximum=lon_max)
     if lon_error:
         await message.answer("Invalid lon: " + lon_error)
         return
@@ -309,6 +327,15 @@ async def cmd_set_access_chat_id(message: types.Message):
         message,
         key="access_chat_id",
         usage="Usage: /set_access_chat_id <chat_id>",
+    )
+
+
+@router.message(Command("set_equipment_topic_id"))
+async def cmd_set_equipment_topic_id(message: types.Message):
+    await _set_chat_id_config(
+        message,
+        key="equipment_topic_id",
+        usage="Usage: /set_equipment_topic_id <topic_id>",
     )
 
 

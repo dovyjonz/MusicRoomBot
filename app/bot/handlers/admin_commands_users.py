@@ -5,10 +5,13 @@ from aiogram.filters import Command
 from sqlalchemy import select
 
 from app.bot.handlers.admin_shared import (
+    USERS_PER_PAGE,
+    canon_username,
     check_admin_and_reply,
     extract_username,
     format_user_page,
     parse_username_and_optional_name,
+    split_message_chunks,
     user_list_kb,
 )
 from app.bot.markdown import markdown_display
@@ -164,7 +167,7 @@ async def cmd_list_users(message: types.Message):
         await message.answer("No users found.")
         return
 
-    total_pages = (len(users) - 1) // 50 + 1
+    total_pages = (len(users) - 1) // USERS_PER_PAGE + 1
     await message.answer(
         format_user_page(users, 1),
         reply_markup=user_list_kb(1, total_pages),
@@ -245,7 +248,10 @@ async def cmd_ban_user(message: types.Message):
         await message.answer("Usage: /ban_user @username [reason]")
         return
 
-    username = parts[1].lstrip("@").lower()
+    username = canon_username(parts[1])
+    if not username:
+        await message.answer("Usage: /ban_user @username [reason]")
+        return
     reason = parts[2] if len(parts) == 3 else None
 
     async with AsyncSessionLocal() as db:
@@ -311,12 +317,13 @@ async def cmd_list_banned(message: types.Message):
         await message.answer("✅ No banned users.")
         return
 
-    text = "⛔ *Banned users:*\n"
+    lines = ["⛔ *Banned users:*"]
     for user in rows:
-        text += f"- @{markdown_display(user.tg_username, fallback='unknown')}"
+        line = f"- @{markdown_display(user.tg_username, fallback='unknown')}"
         if user.ban_reason:
-            text += f" — {markdown_display(user.ban_reason)}"
+            line += f" - {markdown_display(user.ban_reason)}"
         if user.banned_until:
-            text += f" until {format_effective_unban_at(user.banned_until)}"
-        text += "\n"
-    await message.answer(text, parse_mode="Markdown")
+            line += f" until {format_effective_unban_at(user.banned_until)}"
+        lines.append(line)
+    for chunk in split_message_chunks("\n".join(lines), 4000):
+        await message.answer(chunk, parse_mode="Markdown")

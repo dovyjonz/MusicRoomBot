@@ -76,7 +76,7 @@ def weekly_slots_pick_remove_text() -> str:
 
 
 def weekly_slot_info(slot) -> str:
-    return f"{WEEKDAYS[slot.weekday]} {slot.hour:02d}:00 — {slot.group_name}"
+    return f"{WEEKDAYS[slot.weekday]} {slot.hour:02d}:00, {slot.group_name}"
 
 
 def weekly_slot_not_found_text() -> str:
@@ -112,7 +112,9 @@ def weekly_group_prompt_text(weekday_idx: int, hour: int) -> str:
     )
 
 
-def weekly_create_confirm_text(weekday_idx: int, hour: int, group_name: str, conflict_text: str) -> str:
+def weekly_create_confirm_text(
+    weekday_idx: int, hour: int, group_name: str, conflict_text: str
+) -> str:
     return (
         "⚠️ *Create weekly slot?*\n\n"
         f"🗓 *Day:* {WEEKDAYS[weekday_idx]}\n"
@@ -126,7 +128,9 @@ def weekly_draft_expired_text() -> str:
     return "⚠️ Weekly slot draft expired. Start again."
 
 
-def weekly_slot_set_text(weekday_idx: int, hour: int, group_name: str, cancelled_count: int) -> str:
+def weekly_slot_set_text(
+    weekday_idx: int, hour: int, group_name: str, cancelled_count: int
+) -> str:
     lines = [
         "✅ *Weekly slot set*",
         "",

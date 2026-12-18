@@ -182,7 +182,7 @@ async def handle_swap_day_pick(callback: types.CallbackQuery, state: FSMContext)
     await edit_or_answer(
         callback,
         f"🔄 *Slot Swap*\n\n"
-        f"📅 *{WEEKDAYS[weekday_idx]}* — pick a slot to request:{offer_context}",
+        f"📅 *{WEEKDAYS[weekday_idx]}*: pick a slot to request:{offer_context}",
         reply_markup=swap_hour_kb(taken_hours),
         parse_mode="Markdown",
     )
@@ -493,7 +493,7 @@ async def handle_swap_decline(callback: types.CallbackQuery):
                 await callback.bot.send_message(
                     result.giver_tg_user_id,
                     "❌ *Swap declined*\n\n"
-                    f"*Your booking:* {_slot_line(result.give_date, result.give_hour)} — still active.",
+                    f"*Your booking:* {_slot_line(result.give_date, result.give_hour)} (still active).",
                     reply_markup=None,
                     parse_mode="Markdown",
                 )
@@ -525,7 +525,7 @@ async def handle_swap_decline(callback: types.CallbackQuery):
     if result.status == "declined":
         declined_text = (
             "❌ *Swap declined*\n\n"
-            f"*Your booking:* {_slot_line(result.want_date, result.want_hour)} — unchanged.\n\n"
+            f"*Your booking:* {_slot_line(result.want_date, result.want_hour)} (unchanged).\n\n"
             "You can request a new swap anytime."
         )
     else:

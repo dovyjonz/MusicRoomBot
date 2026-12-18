@@ -49,7 +49,7 @@ def build_confirmation_text(data: dict[str, Any], range_summary: str) -> str:
         f"📝 *Reason:* {display_value(data.get('reason_text'))}",
         f"💬 *Comments:* {display_value(data.get('comments'))}",
         "",
-        "Review carefully — you'll be notified once it's approved.",
+        "Review carefully. You'll be notified once it's approved.",
     ]
     return "\n".join(lines)
 

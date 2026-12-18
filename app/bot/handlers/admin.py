@@ -16,6 +16,7 @@ from app.bot.handlers.admin_users import router as admin_users_router
 from app.bot.handlers.admin_warnings import router as admin_warnings_router
 
 router = Router()
+router.include_router(admin_commands_router)
 router.include_router(admin_dashboard_router)
 router.include_router(admin_bookings_router)
 router.include_router(admin_bulk_router)
@@ -26,4 +27,3 @@ router.include_router(admin_inputs_router)
 router.include_router(admin_system_router)
 router.include_router(admin_users_router)
 router.include_router(admin_warnings_router)
-router.include_router(admin_commands_router)

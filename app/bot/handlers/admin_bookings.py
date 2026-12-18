@@ -3,7 +3,6 @@ from contextlib import suppress
 from datetime import date, timedelta
 
 from aiogram import F, Router, types
-from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import InlineKeyboardButton
 from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -41,8 +40,10 @@ from app.bot.handlers.admin_shared import (
     AdminInputStates,
     check_admin_and_reply,
     check_admin_callback,
+    consume_admin_preview,
     is_admin_by_tg_id,
     render_weekly_menu,
+    save_admin_preview,
 )
 from app.bot.keyboards.admin_inline_kb import (
     admin_back_kb,
@@ -157,12 +158,15 @@ async def _remove_booking_days_with_bookings(db) -> list[date]:
         (weekly_slot_id, cancellation_date)
         for weekly_slot_id, cancellation_date in cancellation_rows.all()
     }
-    weekly_rows = await db.execute(select(WeeklySlot.id, WeeklySlot.weekday))
-    for slot_id, weekday in weekly_rows.all():
+    weekly_rows = await db.execute(
+        select(WeeklySlot.id, WeeklySlot.weekday, WeeklySlot.hour)
+    )
+    for slot_id, weekday, hour in weekly_rows.all():
         for target_date in removable_dates:
             if (
                 target_date.weekday() == weekday
                 and (slot_id, target_date) not in cancelled
+                and is_future_slot(target_date, hour)
             ):
                 dates.add(target_date)
     return sorted(dates)
@@ -179,6 +183,7 @@ async def _render_remove_booking_day_picker(
         return await edit_or_answer(
             target,
             no_bookings_to_remove_text(),
+            reply_markup=admin_back_kb("admin_bookings"),
             parse_mode=MARKDOWN_PARSE_MODE,
         )
     return await edit_or_answer(
@@ -257,7 +262,6 @@ async def _notify_admin_booking_user(
         )
 
 
-@router.message(Command("remove_booking"))
 async def remove_booking_start(message: types.Message):
     if not await check_admin_and_reply(message):
         return
@@ -435,7 +439,14 @@ async def handle_remove_booking_day(callback: types.CallbackQuery):
             )
         ).all()
 
-    if not rows and not weekly_rows:
+    visible_weekly = [
+        (slot, club_name)
+        for slot, club_name in weekly_rows
+        if slot.id not in cancelled_slot_ids
+        and slot.hour not in {booking.hour for booking, _user in rows}
+        and is_future_slot(target_date, slot.hour)
+    ]
+    if not rows and not visible_weekly:
         return await _render_remove_booking_day_picker(callback)
 
     builder = InlineKeyboardBuilder()
@@ -443,10 +454,7 @@ async def handle_remove_booking_day(callback: types.CallbackQuery):
         display = user.full_name or user.tg_username or f"ID:{user.id}"
         label = f"{booking.hour:02d}:00 - {display}"
         builder.button(text=label, callback_data=f"rmbconfirm_b_{booking.id}")
-    booked_hours = {booking.hour for booking, _user in rows}
-    for slot, club_name in weekly_rows:
-        if slot.id in cancelled_slot_ids or slot.hour in booked_hours:
-            continue
+    for slot, club_name in visible_weekly:
         display = club_name or slot.group_name
         label = (
             f"{slot.hour:02d}:00 - {display} (weekly, {_week_scope_text(target_date)})"
@@ -464,6 +472,7 @@ async def handle_remove_booking_day(callback: types.CallbackQuery):
         reply_markup=builder.as_markup(),
         parse_mode=MARKDOWN_PARSE_MODE,
     )
+    await safe_answer_callback(callback)
 
 
 @router.callback_query(F.data == "rmb_back")
@@ -541,6 +550,7 @@ async def handle_remove_booking_confirm(callback: types.CallbackQuery):
         ),
         parse_mode=MARKDOWN_PARSE_MODE,
     )
+    await safe_answer_callback(callback)
 
 
 @router.callback_query(F.data.startswith("rmbdo_"))
@@ -627,14 +637,14 @@ async def admin_remove_booking_menu(callback: types.CallbackQuery):
 
 
 @router.callback_query(F.data == "admin_bookings_weekly")
-async def admin_weekly_menu(callback: types.CallbackQuery):
+async def admin_weekly_menu(callback: types.CallbackQuery, state: FSMContext):
     if not await check_admin_callback(callback):
         return
     await safe_answer_callback(callback)
+    await state.clear()
     await render_weekly_menu(callback)
 
 
-@router.message(Command("list_weekly"))
 async def list_weekly(message: types.Message):
     if not await check_admin_and_reply(message):
         return
@@ -651,7 +661,6 @@ async def list_weekly(message: types.Message):
     await message.answer("\n".join(lines))
 
 
-@router.message(Command("remove_weekly"))
 async def remove_weekly(message: types.Message):
     if not await check_admin_and_reply(message):
         return
@@ -779,6 +788,7 @@ async def admin_weekly_add(callback: types.CallbackQuery, state: FSMContext):
     if not await check_admin_callback(callback):
         return
     await safe_answer_callback(callback)
+    await state.clear()
     await state.update_data(admin_action="weekly_add")
     await edit_or_answer(
         callback,
@@ -798,7 +808,8 @@ async def admin_weekly_pickday(callback: types.CallbackQuery, state: FSMContext)
     weekday_idx = int(callback.data.split("_")[3])
     async with AsyncSessionLocal() as db:
         start_hour, end_hour = await get_working_hours(db, WEEKDAYS[weekday_idx])
-    await state.update_data(admin_weekly_weekday=weekday_idx)
+    await state.set_state(None)
+    await state.set_data({"admin_weekly_weekday": weekday_idx})
     await edit_or_answer(
         callback,
         weekly_add_pick_hour_text(weekday_idx),
@@ -818,8 +829,18 @@ async def admin_weekly_pickhour(callback: types.CallbackQuery, state: FSMContext
     await safe_answer_callback(callback)
     hour = int(callback.data.split("_")[3])
     data = await state.get_data()
-    weekday_idx = int(data["admin_weekly_weekday"])
-    await state.update_data(admin_weekly_hour=hour)
+    weekday_idx = data.get("admin_weekly_weekday")
+    if not isinstance(weekday_idx, int) or not 0 <= weekday_idx < 7:
+        await state.clear()
+        return await edit_or_answer(
+            callback,
+            weekly_draft_expired_text(),
+            reply_markup=admin_back_kb("admin_bookings_weekly"),
+            parse_mode=MARKDOWN_PARSE_MODE,
+        )
+    await state.set_data(
+        {"admin_weekly_weekday": weekday_idx, "admin_weekly_hour": hour}
+    )
     await state.set_state(AdminInputStates.waiting_weekly_group)
     await edit_or_answer(
         callback,
@@ -840,8 +861,19 @@ async def admin_weekly_group_input(message: types.Message, state: FSMContext):
         return await message.answer("Group name cannot be empty.")
 
     data = await state.get_data()
-    weekday_idx = int(data["admin_weekly_weekday"])
-    hour = int(data["admin_weekly_hour"])
+    weekday_idx = data.get("admin_weekly_weekday")
+    hour = data.get("admin_weekly_hour")
+    if (
+        not isinstance(weekday_idx, int)
+        or not isinstance(hour, int)
+        or not 0 <= weekday_idx < 7
+        or not 0 <= hour < 24
+    ):
+        await state.clear()
+        return await message.answer(
+            weekly_draft_expired_text(),
+            reply_markup=admin_back_kb("admin_bookings_weekly"),
+        )
     async with AsyncSessionLocal() as db:
         rows = (
             await db.execute(
@@ -868,34 +900,33 @@ async def admin_weekly_group_input(message: types.Message, state: FSMContext):
             )
         conflict_text = "\n".join(lines)
 
+    confirm_data = await save_admin_preview(
+        state,
+        "admin_weekly_confirm",
+        admin_weekly_weekday=weekday_idx,
+        admin_weekly_hour=hour,
+        admin_weekly_group=group_name,
+    )
     await message.answer(
         weekly_create_confirm_text(weekday_idx, hour, group_name, conflict_text),
         reply_markup=admin_confirm_kb(
-            f"admin_weekly_confirm_{weekday_idx}_{hour}",
+            confirm_data,
             "admin_bookings_weekly",
         ),
         parse_mode=MARKDOWN_PARSE_MODE,
     )
-    await state.update_data(admin_weekly_group=group_name)
 
 
 @router.callback_query(F.data.startswith("admin_weekly_confirm_"))
 async def admin_weekly_confirm(callback: types.CallbackQuery, state: FSMContext):
     if not await check_admin_callback(callback):
         return
-    await safe_answer_callback(callback)
-    _, _, _, weekday_s, hour_s = callback.data.split("_")
-    weekday_idx = int(weekday_s)
-    hour = int(hour_s)
-    data = await state.get_data()
-    group_name = data.get("admin_weekly_group")
-    if not group_name:
-        return await edit_or_answer(
-            callback,
-            weekly_draft_expired_text(),
-            reply_markup=admin_back_kb("admin_bookings_weekly"),
-            parse_mode=MARKDOWN_PARSE_MODE,
-        )
+    draft = await consume_admin_preview(callback, state)
+    if draft is None:
+        return
+    weekday_idx = draft["admin_weekly_weekday"]
+    hour = draft["admin_weekly_hour"]
+    group_name = draft["admin_weekly_group"]
 
     async with AsyncSessionLocal() as db:
         result = await reserve_weekly_slot(
@@ -906,7 +937,6 @@ async def admin_weekly_confirm(callback: types.CallbackQuery, state: FSMContext)
             club_id=None,
         )
 
-    await state.clear()
     cancelled_count = len(result.cancelled_bookings)
     await notify_weekly_slot_bookings_cancelled(
         getattr(callback, "bot", None),

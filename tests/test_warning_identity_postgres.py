@@ -176,9 +176,14 @@ class WarningIdentityTests(PostgresSchemaTestCase):
         message = SimpleNamespace(
             text="/ban_user @jane reason", bot=self.bot, answer=AsyncMock()
         )
-        callback = SimpleNamespace(data="admin_users_confirm_ban_jane", bot=self.bot)
+        callback = SimpleNamespace(
+            data=f"admin_u_confirm_ban_{uid}",
+            bot=self.bot,
+            from_user=SimpleNamespace(id=1, username="admin"),
+        )
+        state = AsyncMock()
         await slash.cmd_ban_user(message)
-        await inline.admin_users_confirm_ban(callback)
+        await inline.admin_u_confirm(callback, state)
         self.assertEqual(edit.await_args.args[1], commands.ALREADY_BANNED)
         async with self.sessionmaker() as db:
             self.assertEqual((await db.get(User, uid)).ban_count, 1)
@@ -186,7 +191,7 @@ class WarningIdentityTests(PostgresSchemaTestCase):
             await commands.unban_user_by_id(db, uid)
             db.add(Booking(user_id=uid, date=self.today + timedelta(days=1), hour=14))
             await db.commit()
-        await inline.admin_users_confirm_ban(callback)
+        await inline.admin_u_confirm(callback, state)
         await slash.cmd_ban_user(message)
         self.assertEqual(message.answer.await_args.args[0], commands.ALREADY_BANNED)
         self.assertEqual(self.bot.ban_chat_member.await_count, 2)
@@ -195,9 +200,9 @@ class WarningIdentityTests(PostgresSchemaTestCase):
             sum(c.args[0] == -100 for c in self.bot.send_message.await_args_list), 2
         )
         message.text = "/add_admin @jane"
-        callback.data = "admin_users_confirm_addadmin_jane"
+        callback.data = f"admin_u_confirm_addadmin_{uid}"
         await slash.cmd_add_admin(message)
-        await inline.admin_users_confirm_add_admin(callback)
+        await inline.admin_u_confirm(callback, state)
         self.assertEqual(edit.await_args.args[1], commands.BANNED_ADMIN)
         self.assertEqual(message.answer.await_args.args[0], commands.BANNED_ADMIN)
         async with self.sessionmaker() as db:

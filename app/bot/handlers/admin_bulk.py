@@ -4,7 +4,6 @@ import io
 import logging
 
 from aiogram import F, Router, types
-from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 
 from app.bot.handlers.admin_shared import (
@@ -32,7 +31,6 @@ def _bulk_next_kb():
     )
 
 
-@router.message(Command("bulk_update_members"))
 async def cmd_bulk_update_members(message: types.Message, state: FSMContext):
     if not await check_admin_and_reply(message):
         return
@@ -69,13 +67,20 @@ def _decode_csv(raw: bytes) -> str:
     try:
         return raw.decode("utf-8-sig")
     except UnicodeDecodeError:
-        return raw.decode("cp1251")
+        try:
+            return raw.decode("cp1251")
+        except UnicodeDecodeError as exc:
+            raise CsvParseError(
+                "Could not read the CSV file. Save it as UTF-8 or Windows Cyrillic (cp1251) and try again."
+            ) from exc
 
 
 def _read_rows(text: str) -> list[list[str]]:
     # Excel in Russian locales separates columns with ";".
     try:
-        dialect: type[csv.Dialect] | csv.Dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t")
+        dialect: type[csv.Dialect] | csv.Dialect = csv.Sniffer().sniff(
+            text[:4096], delimiters=",;\t"
+        )
     except csv.Error:
         dialect = csv.excel
     rows = csv.reader(io.StringIO(text), dialect)
@@ -190,20 +195,30 @@ async def handle_bulk_csv(message: types.Message, state: FSMContext):
                         chat_id=member_chat_id, user_id=user.tg_user_id
                     )
                     kicked += 1
-                    try:
-                        await message.bot.send_message(
-                            user.tg_user_id,
-                            "Your access was removed because your information was not found in the current members sheet.\n\n"
-                            "To regain access, please follow the standard procedure and complete the Google Form:\n"
-                            f"{form_url}",
-                        )
-                        notified += 1
-                    except Exception:
-                        notify_failed += 1
-                        log.exception("Failed to notify revoked user", extra={"username": user.tg_username})
                 except Exception:
                     kick_failed += 1
-                    log.exception("Failed to kick revoked user", extra={"username": user.tg_username})
+                    log.exception(
+                        "Failed to kick revoked user",
+                        extra={"username": user.tg_username},
+                    )
+
+    for user in sync_result.revoked_users:
+        if not user.tg_user_id:
+            continue
+        try:
+            await message.bot.send_message(
+                user.tg_user_id,
+                "Your access was removed because your information was not found in the current members sheet.\n\n"
+                "To regain access, please follow the standard procedure and complete the Google Form:\n"
+                f"{form_url}",
+            )
+            notified += 1
+        except Exception:
+            notify_failed += 1
+            log.exception(
+                "Failed to notify revoked user",
+                extra={"username": user.tg_username},
+            )
 
     await state.clear()
     await message.answer(
@@ -215,6 +230,11 @@ async def handle_bulk_csv(message: types.Message, state: FSMContext):
             if sync_result.revoked_admins_skipped
             else ""
         )
+        + (
+            f"\nSkipped (no username): {sync_result.skipped_no_username}"
+            if sync_result.skipped_no_username
+            else ""
+        )
         + "\n"
         f"Kicked from members chat: {kicked}"
         + (
@@ -223,7 +243,8 @@ async def handle_bulk_csv(message: types.Message, state: FSMContext):
             else ""
         )
         + (
-            f"\nNotified kicked users (DM): {notified}" + (f" (failed: {notify_failed})" if notify_failed else "")
+            f"\nNotified kicked users (DM): {notified}"
+            + (f" (failed: {notify_failed})" if notify_failed else "")
             if (notified or notify_failed)
             else ""
         ),
