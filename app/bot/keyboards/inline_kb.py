@@ -293,10 +293,16 @@ def flash_book_kb(b_date: date, hour: int) -> InlineKeyboardMarkup:
     )
 
 
-def warning_appeal_kb(user_db_id: int, *, text: str = "Appeal warning") -> InlineKeyboardMarkup:
+def warning_appeal_kb(
+    event_id: int, *, text: str = "Appeal warning"
+) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text=text, callback_data=f"warn_appeal_start_{user_db_id}")]
+            [
+                InlineKeyboardButton(
+                    text=text, callback_data=f"warn_appeal_ev_{event_id}"
+                )
+            ]
         ]
     )
 

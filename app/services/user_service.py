@@ -1,10 +1,14 @@
 # app/services/user_service.py
 import logging
 from dataclasses import dataclass
+from typing import Literal
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.booking import Booking
+from app.models.club import ClubLeader
 from app.models.user import User
 
 log = logging.getLogger(__name__)
@@ -28,6 +32,7 @@ async def create_or_update_user(
     full_name: str | None,
     allowed: bool = False,
 ) -> User:
+    tg_username = normalize_username(tg_username)
     u = await get_user_by_tg_id(db, tg_user_id)
 
     if u:
@@ -79,97 +84,195 @@ async def create_or_update_user(
     return user
 
 
+def normalize_username(value: str | None) -> str | None:
+    return (value or "").strip().lstrip("@").strip().lower() or None
+
+
+@dataclass(frozen=True)
+class UsernameLookup:
+    status: Literal["found", "ambiguous", "not_found"]
+    user: User | None = None
+    placeholders: tuple[User, ...] = ()
+
+
+async def find_user_by_username(
+    db: AsyncSession, username: str | None
+) -> UsernameLookup:
+    """Prefer a unique started account, otherwise the newest placeholder."""
+    name = normalize_username(username)
+    if not name:
+        return UsernameLookup("not_found")
+    rows = (
+        (
+            await db.execute(
+                select(User)
+                .where(func.lower(User.tg_username) == name)
+                .order_by(User.id.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    started = [u for u in rows if u.tg_user_id is not None]
+    if len(started) > 1:
+        return UsernameLookup("ambiguous")
+    if not rows:
+        return UsernameLookup("not_found")
+    return UsernameLookup(
+        "found",
+        started[0] if started else rows[0],
+        tuple(u for u in rows if u.tg_user_id is None),
+    )
+
+
+async def grant_target(
+    db: AsyncSession, username: str, full_name: str | None
+) -> UsernameLookup:
+    """Only consider a name match when corroborated by the username placeholder."""
+    lookup = await find_user_by_username(db, username)
+    user = lookup.user
+    # Do not grant access through a newer duplicate of a banned placeholder.
+    for placeholder in lookup.placeholders:
+        if placeholder.banned and (
+            placeholder.full_name is None
+            or placeholder.full_name.casefold() == (full_name or "").casefold()
+        ):
+            return UsernameLookup("found", placeholder, lookup.placeholders)
+    if (
+        not user
+        or user.banned
+        or user.allowed
+        or not full_name
+        or user.tg_user_id is not None
+    ):
+        return lookup
+    if user.full_name is not None and user.full_name.casefold() != full_name.casefold():
+        return lookup
+    candidates = (
+        (
+            await db.execute(
+                select(User)
+                .where(
+                    User.tg_user_id.is_not(None),
+                    func.lower(User.full_name) == full_name.lower(),
+                )
+                .limit(2)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if len(candidates) == 1:
+        return UsernameLookup("found", candidates[0], lookup.placeholders)
+    return lookup
+
+
+async def merge_placeholders(
+    db: AsyncSession,
+    user: User,
+    placeholders: tuple[User, ...],
+    *,
+    matching_name: str | None = None,
+) -> None:
+    sources = [
+        u
+        for u in placeholders
+        if u.id != user.id
+        and (
+            matching_name is None
+            or u.full_name is None
+            or u.full_name.casefold() == matching_name.casefold()
+        )
+    ]
+    if not sources:
+        return
+    ids = [u.id for u in sources]
+    bookings = await db.scalars(
+        select(Booking)
+        .where(Booking.user_id.in_(ids))
+        .order_by(Booking.id)
+        .with_for_update()
+    )
+    for booking in bookings:
+        booking.user_id = user.id
+    leaders = (
+        (
+            await db.execute(
+                select(ClubLeader).where(ClubLeader.user_id.in_([user.id, *ids]))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    clubs = {leader.club_id for leader in leaders if leader.user_id == user.id}
+    for leader in leaders:
+        if leader.user_id == user.id:
+            continue
+        if leader.club_id in clubs:
+            await db.delete(leader)
+        else:
+            leader.user_id = user.id
+            clubs.add(leader.club_id)
+    for source in sources:
+        user.full_name = user.full_name or source.full_name
+        if source.banned and not user.banned:
+            user.banned = True
+            user.ban_reason = source.ban_reason
+            user.banned_until = source.banned_until
+            user.ban_count = max(user.ban_count or 0, source.ban_count or 0)
+            user.warnings = max(user.warnings or 0, source.warnings or 0)
+        user.allowed = not user.banned and (user.allowed or source.allowed)
+        await db.delete(source)
+
+
 async def resolve_start_user(
     db: AsyncSession,
     *,
     tg_user_id: int,
-    tg_username: str,
+    tg_username: str | None,
     telegram_full_name: str,
 ) -> StartUserResult:
+    """Bind Telegram identity and consolidate grants in one transaction."""
+    name = normalize_username(tg_username)
     user = await get_user_by_tg_id(db, tg_user_id)
-
-    if user and tg_username:
-        await _delete_stale_username_placeholders(db, tg_username, keep_user_id=user.id)
-
-    if not user and tg_username:
-        user = await _bind_latest_username_placeholder(
-            db,
-            tg_user_id=tg_user_id,
-            tg_username=tg_username,
+    placeholders: tuple[User, ...] = ()
+    if name:
+        placeholders = tuple(
+            (
+                await db.execute(
+                    select(User)
+                    .where(
+                        User.tg_user_id.is_(None), func.lower(User.tg_username) == name
+                    )
+                    .order_by(User.id.desc())
+                )
+            )
+            .scalars()
+            .all()
         )
-
-    if not user:
-        user = await create_or_update_user(
-            db,
-            tg_user_id=tg_user_id,
-            tg_username=tg_username,
-            full_name=telegram_full_name,
-            allowed=False,
-        )
-        log.info(
-            "Start user resolved as new user",
-            extra={"user_id": user.id, "tg_user_id": tg_user_id},
-        )
-        return StartUserResult(user=user, created=True)
-
-    if tg_username and user.tg_username != tg_username:
-        await _delete_stale_username_placeholders(db, tg_username, keep_user_id=user.id)
-        user.tg_username = tg_username
-
-    if not user.full_name:
-        user.full_name = telegram_full_name
-
-    db.add(user)
-    await db.commit()
-    log.info(
-        "Start user resolved",
-        extra={
-            "user_id": user.id,
-            "tg_user_id": tg_user_id,
-            "start_user_created": False,
-        },
-    )
-    return StartUserResult(user=user, created=False)
-
-
-async def _delete_stale_username_placeholders(
-    db: AsyncSession,
-    tg_username: str,
-    *,
-    keep_user_id: int,
-) -> None:
-    await db.execute(
-        delete(User).where(
-            User.tg_user_id.is_(None),
-            User.tg_username == tg_username,
-            User.id != keep_user_id,
-        )
-    )
-
-
-async def _bind_latest_username_placeholder(
-    db: AsyncSession,
-    *,
-    tg_user_id: int,
-    tg_username: str,
-) -> User | None:
-    result = await db.execute(
-        select(User).where(User.tg_username == tg_username).order_by(User.id.desc())
-    )
-    user = next((u for u in result.scalars().all() if u.tg_user_id is None), None)
-    if user is None:
-        return None
-
-    user.tg_user_id = tg_user_id
-    user.tg_username = tg_username
-    db.add(user)
-    await db.commit()
-    await db.refresh(user)
-    log.info(
-        "Username placeholder bound",
-        extra={"user_id": user.id, "tg_user_id": tg_user_id, "tg_username": tg_username},
-    )
-    return user
+    first_start = user is None
+    created = first_start and not placeholders
+    try:
+        if not user:
+            user = placeholders[0] if placeholders else User(allowed=False)
+        await merge_placeholders(db, user, placeholders)
+        user.tg_user_id = tg_user_id
+        user.tg_username = name
+        user.full_name = user.full_name or telegram_full_name
+        if user.banned:
+            user.allowed = False
+        db.add(user)
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        if not first_start:
+            raise
+        winner = await get_user_by_tg_id(db, tg_user_id)
+        if not winner:
+            raise
+        return StartUserResult(winner, False)
+    log.info("Start user resolved", extra={"user_id": user.id})
+    return StartUserResult(user, created)
 
 
 async def list_users(db: AsyncSession) -> list[User]:

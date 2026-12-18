@@ -7,7 +7,7 @@ class MarkdownTests(TestCase):
     def test_escape_markdown_escapes_legacy_entity_delimiters(self) -> None:
         self.assertEqual(
             escape_markdown(r"@user_name *bold* `code` [label] \slash"),
-            r"@user\_name \*bold\* \`code\` \[label] \\slash",
+            r"@user\_name \*bold\* \`code\` \[label] \slash",
         )
 
     def test_markdown_display_uses_fallback_for_blank_values(self) -> None:

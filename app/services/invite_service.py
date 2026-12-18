@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from enum import Enum
+from html import escape
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -48,10 +50,13 @@ async def is_user_in_member_chat(bot: Bot, tg_user_id: int) -> bool | None:
     try:
         member = await bot.get_chat_member(chat_id=member_chat_id, user_id=tg_user_id)
     except Exception:
-        log.exception("Failed to check member chat membership", extra={"tg_user_id": tg_user_id})
+        log.exception(
+            "Failed to check member chat membership", extra={"tg_user_id": tg_user_id}
+        )
         return None
 
-    status = str(getattr(member, "status", "")).lower()
+    raw = getattr(member, "status", "")
+    status = str(raw.value if isinstance(raw, Enum) else raw).lower()
     if status in {"creator", "administrator", "member"}:
         return True
     if status == "restricted":
@@ -65,7 +70,7 @@ async def send_access_granted_dm(
     bot: Bot,
     tg_user_id: int | None,
     *,
-    intro: str = "✅ *Access granted*",
+    intro: str = "✅ Access granted",
 ) -> AccessGrantedDmResult:
     """
     DM an access-granted notice and include a members-chat link only when needed.
@@ -84,18 +89,20 @@ async def send_access_granted_dm(
         try:
             invite_link = await create_member_invite(bot)
         except Exception:
-            log.exception("Failed to create member invite", extra={"tg_user_id": tg_user_id})
+            log.exception(
+                "Failed to create member invite", extra={"tg_user_id": tg_user_id}
+            )
 
-    lines = [intro, "", "Send /start to begin using the bot."]
+    lines = [escape(intro), "", "Send /start to begin using the bot."]
     if already_in_chat is True:
         lines.extend(["", "You are already in the members chat."])
     elif invite_link:
-        lines.extend(["", "Members chat link:", invite_link])
+        lines.extend(["", "Members chat link:", escape(invite_link)])
     else:
         lines.extend(["", "Ask an admin for the members chat link."])
 
     try:
-        await bot.send_message(tg_user_id, "\n".join(lines), parse_mode="Markdown")
+        await bot.send_message(tg_user_id, "\n".join(lines), parse_mode="HTML")
     except Exception:
         log.exception("Failed to DM access grant", extra={"tg_user_id": tg_user_id})
         return AccessGrantedDmResult(

@@ -2,10 +2,14 @@ import logging
 from dataclasses import dataclass
 from typing import Literal
 
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.user import User
+from app.services.user_service import (
+    grant_target,
+    merge_placeholders,
+    normalize_username,
+)
 
 log = logging.getLogger(__name__)
 
@@ -64,44 +68,8 @@ async def grant_form_pass_access(
     username: str,
     full_name: str,
 ) -> FormPassGrantResult:
-    username = username.strip().lstrip("@").lower()
-    users = (
-        (
-            await db.execute(
-                select(User)
-                .where(func.lower(User.tg_username) == username)
-                .order_by(User.id.desc())
-            )
-        )
-        .scalars()
-        .all()
-    )
-
-    user = next((u for u in users if u.tg_user_id is not None), None)
-    placeholder_users = [u for u in users if u.tg_user_id is None]
-
-    if user is None and placeholder_users and full_name:
-        candidates = (
-            (
-                await db.execute(
-                    select(User)
-                    .where(User.tg_user_id.isnot(None))
-                    .where(User.full_name == full_name)
-                    .order_by(User.id.desc())
-                )
-            )
-            .scalars()
-            .all()
-        )
-
-        if len(candidates) == 1:
-            user = candidates[0]
-            for placeholder in placeholder_users:
-                await db.delete(placeholder)
-            placeholder_users = []
-            if username and user.tg_username != username:
-                user.tg_username = username
-
+    lookup = await grant_target(db, username, full_name)
+    user = lookup.user
     if not user:
         return FormPassGrantResult(status="not_found")
 
@@ -117,10 +85,8 @@ async def grant_form_pass_access(
 
     db.add(user)
 
-    if user.tg_user_id is not None:
-        for placeholder in placeholder_users:
-            await db.delete(placeholder)
-
+    user.tg_username = normalize_username(username)
+    await merge_placeholders(db, user, lookup.placeholders, matching_name=full_name)
     await db.commit()
     await db.refresh(user)
     log.info(

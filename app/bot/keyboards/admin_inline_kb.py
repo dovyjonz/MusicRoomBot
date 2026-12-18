@@ -240,18 +240,32 @@ def hour_kb(prefix: str, hours: list[int], *, back_data: str) -> InlineKeyboardM
     return _markup(rows)
 
 
-def warning_appeal_review_kb(user_db_id: int) -> InlineKeyboardMarkup:
+def warning_appeal_review_kb(event_id: int) -> InlineKeyboardMarkup:
     return _markup(
         [
-            [InlineKeyboardButton(text="Approve", callback_data=f"warn_appeal_approve_{user_db_id}")],
-            [InlineKeyboardButton(text="Decline", callback_data=f"warn_appeal_decline_{user_db_id}")],
+            [
+                InlineKeyboardButton(
+                    text="Approve", callback_data=f"warn_appeal_approve_ev_{event_id}"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Decline", callback_data=f"warn_appeal_decline_ev_{event_id}"
+                )
+            ],
         ]
     )
 
 
-def warning_revert_kb(user_db_id: int) -> InlineKeyboardMarkup:
+def warning_revert_kb(event_id: int) -> InlineKeyboardMarkup:
     return _markup(
-        [[InlineKeyboardButton(text="Revert", callback_data=f"warn_revert_{user_db_id}")]]
+        [
+            [
+                InlineKeyboardButton(
+                    text="Revert", callback_data=f"warn_revert_ev_{event_id}"
+                )
+            ]
+        ]
     )
 
 

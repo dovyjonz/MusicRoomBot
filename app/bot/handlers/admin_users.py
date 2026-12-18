@@ -39,7 +39,11 @@ from app.bot.ui import edit_or_answer, safe_answer_callback
 from app.core.database import AsyncSessionLocal
 from app.services.admin_service import list_admins
 from app.services.admin_user_commands import (
+    ALREADY_BANNED,
+    AMBIGUOUS_USERNAME,
+    BANNED_ADMIN,
     AddAdminResult,
+    AmbiguousUsernameError,
     add_admin_by_username,
     allow_user,
     ban_user,
@@ -277,12 +281,17 @@ async def admin_users_direct_action(callback: types.CallbackQuery):
         )
 
     async with AsyncSessionLocal() as db:
-        if action == "allow":
-            user = await allow_user(db, username)
-        elif action == "unban":
-            user = await unban_user(db, username)
-        else:
-            user = None
+        try:
+            if action == "allow":
+                user = await allow_user(db, username)
+            elif action == "unban":
+                user = await unban_user(db, username)
+            else:
+                user = None
+        except AmbiguousUsernameError:
+            return await edit_or_answer(
+                callback, AMBIGUOUS_USERNAME, reply_markup=admin_back_kb("admin_users")
+            )
         if user is None:
             return await edit_or_answer(
                 callback,
@@ -301,7 +310,12 @@ async def admin_users_confirm_delete(callback: types.CallbackQuery):
     await safe_answer_callback(callback)
     username = callback.data.removeprefix("admin_users_confirm_delete_")
     async with AsyncSessionLocal() as db:
-        deleted = await delete_user_by_username(db, username)
+        try:
+            deleted = await delete_user_by_username(db, username)
+        except AmbiguousUsernameError:
+            return await edit_or_answer(
+                callback, AMBIGUOUS_USERNAME, reply_markup=admin_back_kb("admin_users")
+            )
         if not deleted:
             return await edit_or_answer(
                 callback,
@@ -323,7 +337,12 @@ async def admin_users_confirm_unallow(callback: types.CallbackQuery):
     await safe_answer_callback(callback)
     username = callback.data.removeprefix("admin_users_confirm_unallow_")
     async with AsyncSessionLocal() as db:
-        result = await revoke_user_access(db, username)
+        try:
+            result = await revoke_user_access(db, username)
+        except AmbiguousUsernameError:
+            return await edit_or_answer(
+                callback, AMBIGUOUS_USERNAME, reply_markup=admin_back_kb("admin_users")
+            )
         if not result.user_found:
             return await edit_or_answer(
                 callback,
@@ -348,10 +367,12 @@ async def admin_users_confirm_ban(callback: types.CallbackQuery):
     username = callback.data.removeprefix("admin_users_confirm_ban_")
     async with AsyncSessionLocal() as db:
         result = await ban_user(db, username=username, bot=callback.bot, reason=None)
-        if not result.user_found or result.ban_result is None:
+        if result.ban_result is None:
             return await edit_or_answer(
                 callback,
-                "User not found.",
+                {"already_banned": ALREADY_BANNED, "ambiguous": AMBIGUOUS_USERNAME}.get(
+                    result.status, "User not found."
+                ),
                 reply_markup=admin_back_kb("admin_users"),
             )
     ban_result = result.ban_result
@@ -373,6 +394,14 @@ async def admin_users_confirm_add_admin(callback: types.CallbackQuery):
     username = callback.data.removeprefix("admin_users_confirm_addadmin_")
     async with AsyncSessionLocal() as db:
         result = await add_admin_by_username(db, username)
+        if result in (AddAdminResult.USER_BANNED, AddAdminResult.AMBIGUOUS):
+            return await edit_or_answer(
+                callback,
+                BANNED_ADMIN
+                if result is AddAdminResult.USER_BANNED
+                else AMBIGUOUS_USERNAME,
+                reply_markup=admin_back_kb("admin_users_admins"),
+            )
         if result is AddAdminResult.USER_NOT_FOUND:
             return await edit_or_answer(
                 callback,
@@ -397,4 +426,3 @@ async def admin_users_confirm_add_admin(callback: types.CallbackQuery):
         reply_markup=_admins_next_kb(),
         parse_mode=MARKDOWN_PARSE_MODE,
     )
-

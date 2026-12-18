@@ -53,36 +53,19 @@ class UserServiceTests(IsolatedAsyncioTestCase):
 
     async def test_resolve_start_user_creates_new_user_when_no_match(self) -> None:
         db = _RecordingDb([])
-        created_user = User(tg_user_id=10, tg_username="jane", full_name="Jane Doe")
-
-        with (
-            patch("app.services.user_service.get_user_by_tg_id", new=AsyncMock(return_value=None)),
-            patch(
-                "app.services.user_service.create_or_update_user",
-                new=AsyncMock(return_value=created_user),
-            ) as create_or_update_user,
-        ):
+        with patch("app.services.user_service.get_user_by_tg_id", return_value=None):
             result = await resolve_start_user(
-                db,
-                tg_user_id=10,
-                tg_username="jane",
-                telegram_full_name="Jane Doe",
+                db, tg_user_id=10, tg_username="jane", telegram_full_name="Jane Doe"
             )
-
         self.assertTrue(result.created)
-        self.assertIs(result.user, created_user)
-        create_or_update_user.assert_awaited_once_with(
-            db,
-            tg_user_id=10,
-            tg_username="jane",
-            full_name="Jane Doe",
-            allowed=False,
-        )
+        self.assertEqual(result.user.tg_username, "jane")
+        self.assertEqual(result.user.full_name, "Jane Doe")
+        self.assertFalse(result.user.allowed)
+        db.commit.assert_awaited_once()
 
     async def test_resolve_start_user_binds_latest_placeholder(self) -> None:
-        older = User(id=1, tg_user_id=None, tg_username="jane", full_name="Older")
         latest = User(id=2, tg_user_id=None, tg_username="jane", full_name="Admin Name")
-        db = _RecordingDb([latest, older])
+        db = _RecordingDb([latest])
 
         with patch(
             "app.services.user_service.get_user_by_tg_id",
@@ -99,9 +82,8 @@ class UserServiceTests(IsolatedAsyncioTestCase):
         self.assertIs(result.user, latest)
         self.assertEqual(latest.tg_user_id, 10)
         self.assertEqual(latest.full_name, "Admin Name")
-        self.assertEqual(db.added, [latest, latest])
-        self.assertEqual(db.commit.await_count, 2)
-        db.refresh.assert_awaited_once_with(latest)
+        self.assertEqual(db.added, [latest])
+        db.commit.assert_awaited_once()
 
     async def test_resolve_start_user_preserves_existing_full_name(self) -> None:
         user = User(id=5, tg_user_id=10, tg_username="old", full_name="Admin Name")

@@ -21,7 +21,7 @@ def build_pending_access_start_text() -> str:
 
 
 def build_approved_start_text(summary: str, *, is_admin_user: bool = False) -> str:
-    admin_line = "\n\n🛠 *Admin mode enabled*" if is_admin_user else ""
+    admin_line = "\n\n🛠 <b>Admin mode enabled</b>" if is_admin_user else ""
     return (
         f"{summary}"
         f"{admin_line}\n\n"

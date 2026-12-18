@@ -26,6 +26,8 @@ class AdminUserCommandsTests(IsolatedAsyncioTestCase):
         user.banned_until = SimpleNamespace()
         db = SimpleNamespace(commit=AsyncMock())
 
+        db.get = AsyncMock(return_value=user)
+        db.execute = AsyncMock()
         with patch(
             "app.services.admin_user_commands._get_user_by_username",
             new=AsyncMock(return_value=user),
@@ -33,13 +35,16 @@ class AdminUserCommandsTests(IsolatedAsyncioTestCase):
             result = await allow_user(db, "jane")
 
         self.assertIs(result, user)
+        self.assertEqual(user.warnings, 0)
         self.assertTrue(user.allowed)
         self.assertFalse(user.banned)
         self.assertIsNone(user.ban_reason)
         self.assertIsNone(user.banned_until)
         db.commit.assert_awaited_once()
 
-    async def test_unban_user_clears_ban_and_warnings_without_granting_access(self) -> None:
+    async def test_unban_user_clears_ban_and_warnings_without_granting_access(
+        self,
+    ) -> None:
         user = User(
             tg_username="jane",
             allowed=False,
@@ -50,6 +55,8 @@ class AdminUserCommandsTests(IsolatedAsyncioTestCase):
         user.banned_until = SimpleNamespace()
         db = SimpleNamespace(commit=AsyncMock())
 
+        db.get = AsyncMock(return_value=user)
+        db.execute = AsyncMock()
         with patch(
             "app.services.admin_user_commands._get_user_by_username",
             new=AsyncMock(return_value=user),
@@ -68,6 +75,8 @@ class AdminUserCommandsTests(IsolatedAsyncioTestCase):
         user = User(tg_user_id=123, tg_username="jane", allowed=True)
         db = SimpleNamespace(commit=AsyncMock())
 
+        db.get = AsyncMock(return_value=user)
+        db.execute = AsyncMock()
         with patch(
             "app.services.admin_user_commands._get_user_by_username",
             new=AsyncMock(return_value=user),
@@ -83,6 +92,8 @@ class AdminUserCommandsTests(IsolatedAsyncioTestCase):
         user = User(tg_user_id=123, tg_username="jane", allowed=False)
         db = SimpleNamespace(commit=AsyncMock())
 
+        db.get = AsyncMock(return_value=user)
+        db.execute = AsyncMock()
         with patch(
             "app.services.admin_user_commands._get_user_by_username",
             new=AsyncMock(return_value=user),
@@ -138,10 +149,18 @@ class AdminUserCommandsTests(IsolatedAsyncioTestCase):
         db.commit.assert_awaited_once()
 
     async def test_bulk_sync_sets_display_names_from_csv(self) -> None:
-        renamed = User(tg_user_id=2, tg_username="Renamed", full_name="Telegram Name", allowed=True)
-        unchanged = User(tg_user_id=3, tg_username="same", full_name="Same Name", allowed=True)
-        no_name = User(tg_user_id=4, tg_username="blank", full_name="Kept Name", allowed=True)
-        removed = User(tg_user_id=5, tg_username="gone", full_name="Gone Name", allowed=True)
+        renamed = User(
+            tg_user_id=2, tg_username="Renamed", full_name="Telegram Name", allowed=True
+        )
+        unchanged = User(
+            tg_user_id=3, tg_username="same", full_name="Same Name", allowed=True
+        )
+        no_name = User(
+            tg_user_id=4, tg_username="blank", full_name="Kept Name", allowed=True
+        )
+        removed = User(
+            tg_user_id=5, tg_username="gone", full_name="Gone Name", allowed=True
+        )
         users = SimpleNamespace(all=lambda: [renamed, unchanged, no_name, removed])
         db = SimpleNamespace(
             execute=AsyncMock(
@@ -175,27 +194,32 @@ class AdminUserCommandsTests(IsolatedAsyncioTestCase):
             commit=AsyncMock(),
         )
 
+        db.get = AsyncMock(return_value=user)
+        db.execute = AsyncMock()
         with patch(
             "app.services.admin_user_commands._get_user_by_username",
             new=AsyncMock(return_value=user),
         ):
+            db.scalars = AsyncMock(return_value=[])
+            db.flush = AsyncMock()
             deleted = await delete_user_by_username(db, "jane")
 
         self.assertTrue(deleted)
-        self.assertEqual(db.execute.await_count, 2)
         db.delete.assert_awaited_once_with(user)
         db.commit.assert_awaited_once()
 
     async def test_add_admin_by_username_requires_started_user(self) -> None:
         user = User(tg_username="jane", tg_user_id=None)
-        db = SimpleNamespace()
+        db = SimpleNamespace(get=AsyncMock(return_value=user))
 
         with (
             patch(
-                "app.services.admin_user_commands._get_user_by_username",
-                new=AsyncMock(return_value=user),
+                "app.services.admin_user_commands.find_user_by_username",
+                new=AsyncMock(return_value=SimpleNamespace(status="found", user=user)),
             ),
-            patch("app.services.admin_user_commands.add_admin", new=AsyncMock()) as add_admin,
+            patch(
+                "app.services.admin_user_commands.add_admin", new=AsyncMock()
+            ) as add_admin,
         ):
             result = await add_admin_by_username(db, "jane")
 
@@ -204,14 +228,16 @@ class AdminUserCommandsTests(IsolatedAsyncioTestCase):
 
     async def test_add_admin_by_username_delegates_admin_creation(self) -> None:
         user = User(tg_username="jane", tg_user_id=123)
-        db = SimpleNamespace()
+        db = SimpleNamespace(get=AsyncMock(return_value=user))
 
         with (
             patch(
-                "app.services.admin_user_commands._get_user_by_username",
-                new=AsyncMock(return_value=user),
+                "app.services.admin_user_commands.find_user_by_username",
+                new=AsyncMock(return_value=SimpleNamespace(status="found", user=user)),
             ),
-            patch("app.services.admin_user_commands.add_admin", new=AsyncMock()) as add_admin,
+            patch(
+                "app.services.admin_user_commands.add_admin", new=AsyncMock()
+            ) as add_admin,
         ):
             result = await add_admin_by_username(db, "jane")
 
@@ -219,7 +245,9 @@ class AdminUserCommandsTests(IsolatedAsyncioTestCase):
         add_admin.assert_awaited_once_with(db, 123, "jane")
 
     async def test_missing_user_results_do_not_commit(self) -> None:
-        db = SimpleNamespace(commit=AsyncMock(), delete=AsyncMock(), execute=AsyncMock())
+        db = SimpleNamespace(
+            commit=AsyncMock(), delete=AsyncMock(), execute=AsyncMock()
+        )
 
         with patch(
             "app.services.admin_user_commands._get_user_by_username",

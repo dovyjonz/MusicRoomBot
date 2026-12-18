@@ -8,7 +8,6 @@ from app.bot.handlers.admin_shared import (
     check_admin_and_reply,
     extract_username,
     format_user_page,
-    get_user_by_username,
     parse_username_and_optional_name,
     user_list_kb,
 )
@@ -17,20 +16,23 @@ from app.core.database import AsyncSessionLocal
 from app.models.user import User
 from app.services.admin_service import list_admins
 from app.services.admin_user_commands import (
+    ALREADY_BANNED,
+    AMBIGUOUS_USERNAME,
+    BANNED_ADMIN,
     AddAdminResult,
+    AmbiguousUsernameError,
     add_admin_by_username,
     allow_or_add_user,
+    ban_user,
     delete_user_by_username,
     revoke_user_access,
-    unban_user,
+    unban_user_by_id,
 )
 from app.services.invite_service import send_access_granted_dm
 from app.services.kick_service import kick_from_members_chat
-from app.services.user_service import list_users
+from app.services.user_service import find_user_by_username, list_users
 from app.services.warning_service import (
-    apply_progressive_ban,
     format_effective_unban_at,
-    notify_manual_ban,
 )
 
 router = Router()
@@ -40,6 +42,7 @@ log = logging.getLogger(__name__)
 async def _send_access_granted_dm(message: types.Message, tg_user_id: int) -> bool:
     result = await send_access_granted_dm(message.bot, tg_user_id)
     return result.delivered
+
 
 async def _allow_or_add_user(message: types.Message) -> None:
     if not await check_admin_and_reply(message):
@@ -57,6 +60,9 @@ async def _allow_or_add_user(message: types.Message) -> None:
             full_name=full_name,
         )
 
+    if allow_result.status == "ambiguous":
+        await message.answer(AMBIGUOUS_USERNAME)
+        return
     if allow_result.status == "banned":
         await message.answer("❌ User is banned. Unban first.")
         return
@@ -108,6 +114,13 @@ async def cmd_add_admin(message: types.Message):
 
     async with AsyncSessionLocal() as db:
         result = await add_admin_by_username(db, username)
+        if result in (AddAdminResult.USER_BANNED, AddAdminResult.AMBIGUOUS):
+            await message.answer(
+                BANNED_ADMIN
+                if result is AddAdminResult.USER_BANNED
+                else AMBIGUOUS_USERNAME
+            )
+            return
         if result is AddAdminResult.USER_NOT_FOUND:
             await message.answer(
                 "User not found in database.\nAsk them to send /start to the bot first."
@@ -134,7 +147,9 @@ async def cmd_list_admins(message: types.Message):
         await message.answer("No admins found.")
         return
 
-    text = "\n".join(f"{admin.tg_user_id} @{admin.tg_username or '-'}" for admin in admins)
+    text = "\n".join(
+        f"{admin.tg_user_id} @{admin.tg_username or '-'}" for admin in admins
+    )
     await message.answer("Admins:\n" + text)
 
 
@@ -173,7 +188,12 @@ async def cmd_delete_user(message: types.Message):
         return
 
     async with AsyncSessionLocal() as db:
-        if not await delete_user_by_username(db, username):
+        try:
+            deleted = await delete_user_by_username(db, username)
+        except AmbiguousUsernameError:
+            await message.answer(AMBIGUOUS_USERNAME)
+            return
+        if not deleted:
             await message.answer("User not found in the database.")
             return
 
@@ -196,7 +216,11 @@ async def cmd_unallow_user(message: types.Message):
         return
 
     async with AsyncSessionLocal() as db:
-        revoke_result = await revoke_user_access(db, username)
+        try:
+            revoke_result = await revoke_user_access(db, username)
+        except AmbiguousUsernameError:
+            await message.answer(AMBIGUOUS_USERNAME)
+            return
         if not revoke_result.user_found:
             await message.answer("User not found.")
             return
@@ -206,7 +230,9 @@ async def cmd_unallow_user(message: types.Message):
 
     if revoke_result.tg_user_id is not None:
         await kick_from_members_chat(message.bot, revoke_result.tg_user_id)
-    await message.answer(f"🚫 @{username} access revoked and user removed from members chat.")
+    await message.answer(
+        f"🚫 @{username} access revoked and user removed from members chat."
+    )
 
 
 @router.message(Command("ban_user"))
@@ -223,17 +249,15 @@ async def cmd_ban_user(message: types.Message):
     reason = parts[2] if len(parts) == 3 else None
 
     async with AsyncSessionLocal() as db:
-        user = await get_user_by_username(db, username)
-        if not user:
-            await message.answer("User not found.")
-            return
-        ban_result = await apply_progressive_ban(db=db, user=user, reason=reason)
-        await notify_manual_ban(
-            bot=message.bot,
-            user=user,
-            ban_result=ban_result,
-            reason=reason,
+        result = await ban_user(db, username=username, bot=message.bot, reason=reason)
+    ban_result = result.ban_result
+    if not ban_result:
+        await message.answer(
+            {"already_banned": ALREADY_BANNED, "ambiguous": AMBIGUOUS_USERNAME}.get(
+                result.status, "User not found."
+            )
         )
+        return
 
     await message.answer(
         f"⛔ @{username} has been BANNED."
@@ -254,14 +278,18 @@ async def cmd_unban_user(message: types.Message):
         return
 
     async with AsyncSessionLocal() as db:
-        user = await get_user_by_username(db, username)
+        lookup = await find_user_by_username(db, username)
+        if lookup.status == "ambiguous":
+            await message.answer(AMBIGUOUS_USERNAME)
+            return
+        user = lookup.user
         if not user:
             await message.answer("User not found.")
             return
         if not user.banned:
             await message.answer("ℹ️ User is not banned.")
             return
-        await unban_user(db, username)
+        await unban_user_by_id(db, user.id)
 
     await message.answer(
         f"✅ @{username} has been unbanned.\n⚠️ Access is NOT restored automatically."
@@ -274,7 +302,11 @@ async def cmd_list_banned(message: types.Message):
         return
 
     async with AsyncSessionLocal() as db:
-        rows = (await db.execute(select(User).where(User.banned.is_(True)))).scalars().all()
+        rows = (
+            (await db.execute(select(User).where(User.banned.is_(True))))
+            .scalars()
+            .all()
+        )
     if not rows:
         await message.answer("✅ No banned users.")
         return

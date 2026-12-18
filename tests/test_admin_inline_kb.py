@@ -18,7 +18,9 @@ class AdminInlineKeyboardTests(TestCase):
         keyboard = admin_chat_ids_kb()
 
         texts = [button.text for row in keyboard.inline_keyboard for button in row]
-        callback_data = [button.callback_data for row in keyboard.inline_keyboard for button in row]
+        callback_data = [
+            button.callback_data for row in keyboard.inline_keyboard for button in row
+        ]
 
         self.assertIn("Equipment topic ID", texts)
         self.assertIn("admin_cfg_chat_equipment_topic_id", callback_data)
@@ -50,7 +52,9 @@ class AdminInlineKeyboardTests(TestCase):
         keyboard = working_hours_value_kb(4)
 
         texts = [button.text for row in keyboard.inline_keyboard for button in row]
-        callback_data = [button.callback_data for row in keyboard.inline_keyboard for button in row]
+        callback_data = [
+            button.callback_data for row in keyboard.inline_keyboard for button in row
+        ]
 
         self.assertEqual(
             texts,
@@ -148,7 +152,9 @@ class AdminInlineKeyboardTests(TestCase):
             [(button.text, button.callback_data) for button in buttons],
         )
 
-    def test_admin_user_actions_keyboard_exposes_username_scoped_warning_actions(self) -> None:
+    def test_admin_user_actions_keyboard_exposes_username_scoped_warning_actions(
+        self,
+    ) -> None:
         keyboard = admin_user_actions_kb("jane", banned=False, allowed=True)
 
         buttons = [button for row in keyboard.inline_keyboard for button in row]
@@ -167,12 +173,12 @@ class AdminInlineKeyboardTests(TestCase):
             [(button.text, button.callback_data) for button in buttons],
         )
 
-    def test_warning_revert_keyboard_targets_user(self) -> None:
+    def test_warning_revert_keyboard_targets_event(self) -> None:
         keyboard = warning_revert_kb(42)
 
         buttons = [button for row in keyboard.inline_keyboard for button in row]
 
         self.assertEqual(
             [(button.text, button.callback_data) for button in buttons],
-            [("Revert", "warn_revert_42")],
+            [("Revert", "warn_revert_ev_42")],
         )
