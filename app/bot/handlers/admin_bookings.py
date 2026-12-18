@@ -387,6 +387,11 @@ async def admin_add_booking_username(message: types.Message, state: FSMContext):
             hour,
             booking_source="admin",
         )
+        if status == "blocked":
+            return await message.answer(
+                "User is banned or has no room access.",
+                reply_markup=admin_back_kb("admin_bookings_add"),
+            )
         if status == "limit":
             return await message.answer(
                 "User has reached the weekly booking limit.",

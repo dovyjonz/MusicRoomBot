@@ -217,7 +217,26 @@ async def lock_ban_target(db: AsyncSession, user_id: int) -> BanTarget | None:
         ).all()
     )
     user = await db.get(User, user_id, with_for_update=True, populate_existing=True)
-    return BanTarget(user, bookings, swaps) if user else None
+    if user is None:
+        return None
+    # A booking committed between the first select and the user lock (it held a
+    # share lock on the user) is swept here so a ban never leaves it behind.
+    bookings += (
+        await db.scalars(
+            select(Booking)
+            .where(
+                Booking.user_id == user_id,
+                Booking.id.not_in([b.id for b in bookings]),
+                or_(
+                    Booking.date > now.date(),
+                    (Booking.date == now.date()) & (Booking.hour > now.hour),
+                ),
+            )
+            .order_by(Booking.id)
+            .with_for_update()
+        )
+    ).all()
+    return BanTarget(user, bookings, swaps)
 
 
 async def ban_in_tx(

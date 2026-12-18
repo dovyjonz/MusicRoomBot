@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest import skipUnless
 from unittest.mock import AsyncMock, patch
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.bot.handlers import admin_commands_users as slash
 from app.bot.handlers import admin_users as inline
@@ -17,6 +17,7 @@ from app.models.user import User
 from app.models.warning_event import WarningEvent
 from app.models.weekly_slot import WeeklySlot
 from app.services import admin_user_commands as commands
+from app.services import booking_service
 from app.services import warning_service as warnings
 from app.services.form_pass_service import grant_form_pass_access
 from app.services.time_service import now_tz
@@ -429,3 +430,121 @@ class WarningIdentityTests(PostgresSchemaTestCase):
                 await warnings.approve_warning_appeal(db, self.bot, event.event_id)
             )
             self.assertTrue((await db.get(User, uid)).banned)
+
+
+@skipUnless(POSTGRES_TEST_DATABASE_URL, "requires disposable Postgres")
+class BanVersusBookingRaceTests(PostgresSchemaTestCase):
+    """A ban racing the user's own booking never leaves a banned user holding a slot."""
+
+    seed = WarningIdentityTests.seed
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.bot = AsyncMock()
+        self.bot.send_message.return_value = SimpleNamespace(message_id=9)
+        self.enterContext(
+            patch("app.services.kick_service.get_runtime_config", return_value=-100)
+        )
+        self.enterContext(
+            patch.object(
+                warnings,
+                "get_many",
+                return_value={
+                    "admin_chat_id": None,
+                    "warning_chat_id": None,
+                    "member_chat_id": None,
+                    "member_topic_id": None,
+                },
+            )
+        )
+        self.enterContext(
+            patch.object(booking_service, "_weekly_limit_value", return_value=10)
+        )
+        self.today = now_tz().date()
+
+    async def _wait_for_lock_wait(self):
+        async with self.sessionmaker() as probe:
+            for _ in range(100):
+                waiting = await probe.scalar(
+                    text("SELECT count(*) FROM pg_locks WHERE NOT granted")
+                )
+                if waiting:
+                    return
+                await asyncio.sleep(0.05)
+        self.fail("no session ever waited on a lock")
+
+    async def _future_bookings(self, uid):
+        async with self.sessionmaker() as db:
+            return (
+                await db.scalars(
+                    select(Booking).where(
+                        Booking.user_id == uid, Booking.date > self.today
+                    )
+                )
+            ).all()
+
+    async def test_booking_waits_for_ban_and_is_refused(self):
+        uid = await self.seed(allowed=True)
+        target_day = self.today + timedelta(days=2)
+        async with self.sessionmaker() as ban_db:
+            target = await warnings.lock_ban_target(ban_db, uid)
+            create = asyncio.create_task(self._create(uid, target_day))
+            await self._wait_for_lock_wait()
+            await warnings.ban_in_tx(ban_db, target, "manual")
+            await ban_db.commit()
+        status, booking = await asyncio.wait_for(create, 10)
+        self.assertEqual((status, booking), ("blocked", None))
+        self.assertEqual(await self._future_bookings(uid), [])
+
+    async def test_ban_sweeps_booking_committed_while_it_waited(self):
+        uid = await self.seed(allowed=True)
+        target_day = self.today + timedelta(days=2)
+        release = asyncio.Event()
+        async with self.sessionmaker() as create_db:
+            real_commit = create_db.commit
+
+            async def paused_commit():
+                await release.wait()
+                await real_commit()
+
+            create_db.commit = paused_commit
+            create = asyncio.create_task(
+                booking_service.safe_create_booking(create_db, uid, target_day, 15)
+            )
+            for _ in range(100):
+                if create.done() or await self._has_uncommitted_booking():
+                    break
+                await asyncio.sleep(0.05)
+            self.assertFalse(create.done(), "create finished before pausing")
+
+            async def ban():
+                async with self.sessionmaker() as ban_db:
+                    return await commands.ban_user_by_id(
+                        ban_db, uid, bot=self.bot, reason="manual"
+                    )
+
+            ban_task = asyncio.create_task(ban())
+            await self._wait_for_lock_wait()
+            release.set()
+            status, _ = await asyncio.wait_for(create, 10)
+            result = await asyncio.wait_for(ban_task, 10)
+        self.assertEqual(status, "success")
+        self.assertEqual(result.status, "banned")
+        self.assertEqual(result.cancelled_bookings, 2)
+        self.assertEqual(await self._future_bookings(uid), [])
+
+    async def _create(self, uid, day):
+        async with self.sessionmaker() as db:
+            return await booking_service.safe_create_booking(db, uid, day, 15)
+
+    async def _has_uncommitted_booking(self):
+        async with self.sessionmaker() as probe:
+            return bool(
+                await probe.scalar(
+                    text(
+                        "SELECT count(*) FROM pg_locks l JOIN pg_class c"
+                        " ON c.oid = l.relation WHERE c.relname = 'users'"
+                        " AND l.mode = 'RowShareLock'"
+                    )
+                )
+            )

@@ -32,6 +32,9 @@ class _Result:
     def scalar(self):
         return self.value
 
+    def one_or_none(self):
+        return self.value
+
     def all(self):
         return self.value
 
@@ -379,7 +382,7 @@ class BookingServiceAsyncTests(IsolatedAsyncioTestCase):
 
     async def test_safe_create_booking_locks_user_week_before_limit_count(self) -> None:
         booking = SimpleNamespace(id=44)
-        db = _FakeDb(None, None, 1, 44)
+        db = _FakeDb(None, None, 1, SimpleNamespace(banned=False, allowed=True), 44)
         db.objects[44] = booking
 
         with (

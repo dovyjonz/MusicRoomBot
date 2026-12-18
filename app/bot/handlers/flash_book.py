@@ -143,6 +143,11 @@ async def _book(callback, b_date, b_hour):
         if not pending(b_date, b_hour):
             with suppress(TelegramBadRequest):
                 await callback.message.edit_reply_markup(reply_markup=None)
+    elif status == "blocked":
+        await callback.answer(
+            "You can't book right now. Send /start to check your access.",
+            show_alert=True,
+        )
     elif status == "limit":
         await callback.answer(
             "You've reached your weekly booking limit.", show_alert=True

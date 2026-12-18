@@ -747,6 +747,22 @@ async def _safe_create_booking(
         )
         return ("limit", None)
 
+    # Re-check access under a share lock: a ban in progress holds the user row,
+    # so this waits for it and then refuses (see lock_ban_target).
+    access = (
+        await db.execute(
+            select(User.banned, User.allowed)
+            .where(User.id == user_id)
+            .with_for_update(read=True)
+        )
+    ).one_or_none()
+    if access is None or access.banned or not access.allowed:
+        increment(
+            "booking_create_total",
+            labels={"source": booking_source, "status": "blocked"},
+        )
+        return ("blocked", None)
+
     try:
         stmt = (
             insert(Booking)

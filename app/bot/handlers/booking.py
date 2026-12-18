@@ -199,6 +199,11 @@ async def handle_pick_hour(callback: types.CallbackQuery):
                 )
 
             status, booking = await safe_create_booking(db, user.id, target_date, hour)
+            if status == "blocked":
+                return await edit_or_answer(
+                    callback,
+                    "You can't book right now. Send /start to check your access.",
+                )
             if status == "limit":
                 weekly_limit = await get_weekly_limit_value()
                 bookings = await get_user_bookings(db, user.id)
@@ -308,6 +313,11 @@ async def handle_book_consecutive(callback: types.CallbackQuery):
                 )
 
             status, booking = await safe_create_booking(db, user.id, target_date, hour)
+            if status == "blocked":
+                return await edit_or_answer(
+                    callback,
+                    "You can't book right now. Send /start to check your access.",
+                )
             if status == "taken":
                 return await callback.message.answer(
                     (
