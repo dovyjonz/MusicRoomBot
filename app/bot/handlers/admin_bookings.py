@@ -596,6 +596,10 @@ async def handle_remove_booking_do(callback: types.CallbackQuery):
             if not booking_row:
                 return await callback.answer("Booking not found.", show_alert=True)
             booking, user = booking_row
+            if not is_future_slot(booking.date, booking.hour):
+                return await callback.answer(
+                    "Booking has already started.", show_alert=True
+                )
             info = (
                 f"{WEEKDAYS[booking.date.weekday()]} "
                 f"{booking.hour:02d}:00 - "
@@ -620,6 +624,10 @@ async def handle_remove_booking_do(callback: types.CallbackQuery):
             if not weekly_row:
                 return await callback.answer("Weekly slot not found.", show_alert=True)
             slot, club_name = weekly_row
+            if not is_future_slot(target_date, slot.hour):
+                return await callback.answer(
+                    "Booking has already started.", show_alert=True
+                )
             info = (
                 f"{WEEKDAYS[slot.weekday]} {slot.hour:02d}:00 - "
                 f"{club_name or slot.group_name} (weekly, {_week_scope_text(target_date)})"

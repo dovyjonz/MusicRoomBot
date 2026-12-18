@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.bot.constants.dates import WEEKDAYS
 from app.models.booking import Booking
 from app.services.config_runtime import get_runtime_config
-from app.services.time_service import now_tz, slot_start
+from app.services.time_service import now_tz, slot_start, today_tz
 from app.services.warning_service import WarningOutcome, record_warning_in_tx
 
 
@@ -42,8 +42,11 @@ async def _lock_pending_chain(
 ) -> list[Booking]:
     # A warning may trigger a ban, so lock the user's future bookings in the
     # same ID order as the chain before acquiring any offer or user locks.
+    # Past history is never touched by a ban, so it stays unlocked.
     query = select(Booking).where(Booking.user_id == user_id)
-    if not may_ban:
+    if may_ban:
+        query = query.where(Booking.date >= min(booking.date, today_tz()))
+    else:
         query = query.where(Booking.date == booking.date, Booking.hour >= booking.hour)
     rows = (
         await db.scalars(

@@ -208,6 +208,34 @@ class AdminRemovalGuardTests(IsolatedAsyncioTestCase):
         )
         callback.message.edit_text.assert_not_awaited()
 
+    async def test_do_refuses_booking_that_started_after_preview(self) -> None:
+        booking = SimpleNamespace(id=3, date=date(2026, 5, 14), hour=8)
+        user = SimpleNamespace(full_name="Name", tg_username="name")
+        db = SimpleNamespace(
+            execute=AsyncMock(
+                return_value=SimpleNamespace(first=lambda: (booking, user))
+            )
+        )
+        callback = self._callback("rmbdo_b_3")
+        cancel = AsyncMock(return_value=True)
+
+        with (
+            patch.object(
+                admin_bookings, "is_admin_by_tg_id", AsyncMock(return_value=True)
+            ),
+            patch.object(
+                admin_bookings, "AsyncSessionLocal", return_value=_session_cm(db)
+            ),
+            patch.object(admin_bookings, "is_future_slot", return_value=False),
+            patch.object(admin_bookings, "cancel_booking_by_admin", cancel),
+        ):
+            await admin_bookings.handle_remove_booking_do(callback)
+
+        callback.answer.assert_awaited_once_with(
+            "Booking has already started.", show_alert=True
+        )
+        cancel.assert_not_awaited()
+
     async def test_confirm_refuses_started_weekly_occurrence(self) -> None:
         slot = SimpleNamespace(id=7, weekday=3, hour=8, group_name="Band")
         db = SimpleNamespace(
