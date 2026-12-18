@@ -109,6 +109,8 @@ async def process_geo_checks(bot: Bot) -> None:
                 .join(User, User.id == Booking.user_id)
                 .where(
                     Booking.date.between(today - timedelta(days=1), today),
+                    # Placeholder users (no Telegram id) are never prompted.
+                    User.tg_user_id.is_not(None),
                     Booking.absence_reported.is_(False),
                     Booking.attendance_verified.is_(False),
                 )

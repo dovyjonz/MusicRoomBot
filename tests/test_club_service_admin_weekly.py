@@ -283,6 +283,45 @@ class ClubServicePersistenceTests(_SQLiteClubTests):
             self.assertIsNone(session.get(Booking, conflict_id))
             self.assertIsNotNone(session.get(Booking, other_booking_id))
 
+    def test_same_owner_reserve_keeps_bookings_on_cancelled_dates(self) -> None:
+        with Session(self.engine) as session:
+            user = User(tg_user_id=1001, tg_username="member", allowed=True)
+            club = Club(name="Jazz Club")
+            session.add_all([user, club])
+            session.flush()
+            slot = WeeklySlot(
+                weekday=0, hour=18, group_name="Jazz Club", club_id=club.id
+            )
+            session.add(slot)
+            session.flush()
+            session.add(
+                ClubSlotCancellation(weekly_slot_id=slot.id, date=date(2026, 3, 30))
+            )
+            on_cancelled = Booking(user_id=user.id, date=date(2026, 3, 30), hour=18)
+            on_active = Booking(user_id=user.id, date=date(2026, 4, 6), hour=18)
+            session.add_all([on_cancelled, on_active])
+            session.commit()
+            club_id, kept_id, dropped_id = club.id, on_cancelled.id, on_active.id
+
+            with (
+                patch(
+                    "app.services.club_service.weekly_conflict_dates",
+                    return_value=[date(2026, 3, 30), date(2026, 4, 6)],
+                ),
+                patch(
+                    "app.services.club_service.today_tz",
+                    return_value=date(2026, 3, 24),
+                ),
+            ):
+                result = asyncio.run(
+                    reserve_weekly_slot(session, weekday=0, hour=18, club_id=club_id)
+                )
+
+            self.assertEqual(result.status, "assigned")
+            self.assertEqual(result.cancelled_bookings, ((1001, date(2026, 4, 6), 18),))
+            self.assertIsNotNone(session.get(Booking, kept_id))
+            self.assertIsNone(session.get(Booking, dropped_id))
+
     def test_assign_weekly_slot_to_club_success(self) -> None:
         with Session(self.engine) as session:
             club = Club(name="Jazz Club")

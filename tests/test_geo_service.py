@@ -331,6 +331,24 @@ class GeoAttendancePostgresTests(PostgresSchemaTestCase):
         self.assertTrue(yesterday.absence_reported)
         self.assertEqual(warnings, 1)
 
+    async def test_placeholder_booking_is_never_marked_absent(self):
+        async with self.sessionmaker() as db:
+            placeholder = User(tg_user_id=None, tg_username="ghost", allowed=True)
+            db.add(placeholder)
+            await db.flush()
+            db.add(Booking(user_id=placeholder.id, date=self.now.date(), hour=12))
+            await db.commit()
+            placeholder_id = placeholder.id
+        await process_geo_checks(AsyncMock())
+        async with self.sessionmaker() as db:
+            booking = await db.scalar(
+                select(Booking).where(Booking.user_id == placeholder_id)
+            )
+            user = await db.get(User, placeholder_id)
+            self.assertFalse(booking.absence_reported)
+            self.assertEqual(user.warnings, 0)
+            self.assertFalse(user.banned)
+
     async def test_new_slot_after_finalized_previous_slot_prompts_and_expires(self):
         await self._book(14, finalized=True)
         await self._book(15)

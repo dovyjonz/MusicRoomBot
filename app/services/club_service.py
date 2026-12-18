@@ -285,6 +285,21 @@ async def reserve_weekly_slot(
             )
         )
 
+    if slot.id is not None and not ownership_changed and conflict_dates:
+        # Dates the same owner already cancelled stay free for members.
+        cancelled = set(
+            (
+                await _maybe_await(
+                    db.execute(
+                        select(ClubSlotCancellation.date)
+                        .where(ClubSlotCancellation.weekly_slot_id == slot.id)
+                        .where(ClubSlotCancellation.date.in_(conflict_dates))
+                    )
+                )
+            ).scalars()
+        )
+        conflict_dates = [d for d in conflict_dates if d not in cancelled]
+
     booking_rows: list[Any] = []
     if conflict_dates:
         booking_rows = list(
