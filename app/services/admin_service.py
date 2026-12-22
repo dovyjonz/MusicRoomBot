@@ -27,7 +27,11 @@ async def add_admin(
     await db.refresh(admin)
     log.info(
         "Admin added",
-        extra={"admin_id": admin.id, "tg_user_id": tg_user_id, "tg_username": tg_username},
+        extra={
+            "admin_id": admin.id,
+            "tg_user_id": tg_user_id,
+            "tg_username": tg_username,
+        },
     )
     return admin
 

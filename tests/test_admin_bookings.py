@@ -25,7 +25,9 @@ class _Result:
         return self.value
 
 
-@__import__("unittest").skipIf(_admin_bookable_dates is None, "aiogram is not installed")
+@__import__("unittest").skipIf(
+    _admin_bookable_dates is None, "aiogram is not installed"
+)
 class AdminBookingsKeyboardTests(TestCase):
     def test_admin_bookings_menu_exposes_add_booking(self) -> None:
         keyboard = admin_bookings_kb()
@@ -57,7 +59,9 @@ class AdminBookingsKeyboardTests(TestCase):
         self.assertIn(date(2026, 4, 5), dates)
 
 
-@__import__("unittest").skipIf(admin_add_booking_username is None, "aiogram is not installed")
+@__import__("unittest").skipIf(
+    admin_add_booking_username is None, "aiogram is not installed"
+)
 class AdminAddBookingHandlerTests(IsolatedAsyncioTestCase):
     async def test_admin_add_booking_username_creates_next_week_booking(self) -> None:
         target_date = date(2026, 3, 31)

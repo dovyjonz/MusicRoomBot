@@ -76,5 +76,3 @@ alembic/versions/*.pyc
 .codex
 docs/superpowers/
 .pytest_cache/
-AGENTS.md
-CLAUDE.md

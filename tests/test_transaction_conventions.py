@@ -20,9 +20,18 @@ class TransactionConventionTests(TestCase):
         violations: list[str] = []
 
         for path in sorted(handler_root.glob("*.py")):
-            for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            for lineno, line in enumerate(
+                path.read_text(encoding="utf-8").splitlines(), 1
+            ):
                 stripped = line.strip()
                 if any(pattern in stripped for pattern in forbidden):
-                    violations.append(f"{path.relative_to(handler_root.parents[2])}:{lineno}: {stripped}")
+                    violations.append(
+                        f"{path.relative_to(handler_root.parents[2])}:{lineno}: {stripped}"
+                    )
 
-        self.assertEqual(violations, [])
+        self.assertEqual(
+            violations,
+            [],
+            "Move these writes into a command service in app/services/ "
+            "(docs/transaction-conventions.md)",
+        )

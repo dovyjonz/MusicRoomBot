@@ -89,7 +89,9 @@ async def handle_form_pass_cmd(message: types.Message) -> types.Message | None:
         )
 
     # Acknowledge in the admin chat / wherever command was run
-    extra = f"\nFull name saved: {saved_name}" if (command.full_name and saved_name) else ""
+    extra = (
+        f"\nFull name saved: {saved_name}" if (command.full_name and saved_name) else ""
+    )
     log.info(
         "Form-pass access granted",
         extra={"username": command.username, "tg_user_id": tg_user_id},

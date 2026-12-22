@@ -15,17 +15,26 @@ class ParseMembersCsvTests(TestCase):
         self.assertEqual(parse_members_csv(raw), {"alice": "Alice A", "bob": "Bob B"})
 
     def test_excel_semicolon_cp1251_with_bom_free_cyrillic(self) -> None:
-        raw = "full_name;username\nАлия Нурланова;@aliya\nБерик Сапаров;berik\n".encode("cp1251")
+        raw = "full_name;username\nАлия Нурланова;@aliya\nБерик Сапаров;berik\n".encode(
+            "cp1251"
+        )
 
-        self.assertEqual(parse_members_csv(raw), {"aliya": "Алия Нурланова", "berik": "Берик Сапаров"})
+        self.assertEqual(
+            parse_members_csv(raw),
+            {"aliya": "Алия Нурланова", "berik": "Берик Сапаров"},
+        )
 
     def test_utf8_bom_and_title_rows_before_header(self) -> None:
-        raw = "Members list\n\nФИО,Telegram\nАлия,@aliya\nБерик,@berik\n".encode("utf-8-sig")
+        raw = "Members list\n\nФИО,Telegram\nАлия,@aliya\nБерик,@berik\n".encode(
+            "utf-8-sig"
+        )
 
         self.assertEqual(parse_members_csv(raw), {"aliya": "Алия", "berik": "Берик"})
 
     def test_single_username_column(self) -> None:
-        self.assertEqual(parse_members_csv(b"username\nalice\nbob\n"), {"alice": None, "bob": None})
+        self.assertEqual(
+            parse_members_csv(b"username\nalice\nbob\n"), {"alice": None, "bob": None}
+        )
 
     def test_blank_name_cell_keeps_existing_name(self) -> None:
         raw = b"full_name,username\n,alice\nBob B,bob\n"
@@ -47,7 +56,9 @@ class ParseMembersCsvTests(TestCase):
 
 class IsCsvDocumentTests(TestCase):
     def test_csv_name_with_excel_mime_type_is_accepted(self) -> None:
-        document = SimpleNamespace(file_name="Members.CSV", mime_type="application/vnd.ms-excel")
+        document = SimpleNamespace(
+            file_name="Members.CSV", mime_type="application/vnd.ms-excel"
+        )
 
         self.assertTrue(_is_csv_document(document))
 

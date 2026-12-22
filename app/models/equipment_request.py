@@ -62,8 +62,12 @@ class EquipmentRequest(Base):
     review_chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     review_message_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
-    equipment_post_chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    equipment_post_message_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    equipment_post_chat_id: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
+    equipment_post_message_id: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
 
     requester_dm_sent: Mapped[bool] = mapped_column(
         Boolean,

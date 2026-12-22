@@ -21,6 +21,7 @@ from app.core.config import (
 class Base(DeclarativeBase):
     pass
 
+
 _engine: AsyncEngine | None = None
 _sessionmaker: async_sessionmaker[AsyncSession] | None = None
 
