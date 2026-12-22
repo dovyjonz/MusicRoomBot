@@ -14,8 +14,8 @@ No setup step: each command installs what it needs, in any worktree. Everything 
 | `./dev test PATTERN` | Tests whose name contains PATTERN, with Postgres. |
 | `./dev bot /start "🎵 Book a slot" tap:Sunday` | Talk to the real handlers offline, with synthetic data. Look at changed messages here. `./dev bot` lists the people and steps. |
 
-`./dev full` is the merge gate. GitHub Actions has never run on this repository, so a PR without
-checks is not a passing PR. `./dev full` does not build the Docker image.
+Before merging, `./dev full` and the GitHub checks on the pull request must both pass. Only the
+GitHub checks build the Docker image.
 
 ## Limits
 
