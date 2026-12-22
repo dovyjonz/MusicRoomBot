@@ -21,6 +21,7 @@ GitHub checks build the Docker image.
 
 - Production is live. Never connect to it, deploy, or use its data or bot token unless the owner
   asks for that in this task.
+- Follow `docs/telegram-ux.md` for Telegram messages, buttons and menus.
 - Show the owner every new or changed Telegram message and button, and get approval, before committing.
 - This repository is public: no real names, chat IDs, coordinates, form links or server addresses.
 
