@@ -20,7 +20,7 @@ def swap_hour_kb(taken_hours):
         text = f"{h:02d}:00"
         cb = f"swap_hour_{h}"
         rows.append([InlineKeyboardButton(text=text, callback_data=cb)])
-    
+
     rows.append([InlineKeyboardButton(text="⬅️ Back", callback_data="swap_start")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 

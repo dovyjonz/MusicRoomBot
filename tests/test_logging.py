@@ -59,7 +59,9 @@ class JsonLoggingTests(TestCase):
             payload["event"],
             "tests.derived_event.unknown_runtime_config_key_requested_r",
         )
-        self.assertEqual(payload["message"], "Unknown runtime config key requested: 'private'")
+        self.assertEqual(
+            payload["message"], "Unknown runtime config key requested: 'private'"
+        )
 
     def test_json_formatter_includes_exception_trace(self) -> None:
         stream = io.StringIO()
@@ -84,7 +86,9 @@ class JsonLoggingTests(TestCase):
 
         root = logging.getLogger()
 
-        stream_handlers = [h for h in root.handlers if isinstance(h, logging.StreamHandler)]
+        stream_handlers = [
+            h for h in root.handlers if isinstance(h, logging.StreamHandler)
+        ]
         self.assertEqual(len(stream_handlers), 1)
         self.assertIsInstance(stream_handlers[0].formatter, JsonFormatter)
         self.assertEqual(len(root.handlers), 2)

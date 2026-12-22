@@ -106,7 +106,9 @@ async def render_booking_success(
         booking_hour,
         slot_length_minutes=slot_length,
     )
-    consecutive = await get_consecutive_slot_option(db, user_id, booking_date, booking_hour)
+    consecutive = await get_consecutive_slot_option(
+        db, user_id, booking_date, booking_hour
+    )
     consecutive_callback = None
     if consecutive is not None:
         next_date, next_hour = consecutive

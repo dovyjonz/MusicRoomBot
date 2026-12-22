@@ -9,7 +9,10 @@ def build_main_menu(
 ):
     if has_club_slots:
         keyboard = [
-            [KeyboardButton(text="🎵 Book a slot"), KeyboardButton(text="🎸 My bookings")],
+            [
+                KeyboardButton(text="🎵 Book a slot"),
+                KeyboardButton(text="🎸 My bookings"),
+            ],
             [KeyboardButton(text="🎼 Club slots"), KeyboardButton(text="📅 Schedule")],
             [KeyboardButton(text="🎤 Equipment"), KeyboardButton(text="📜 Rules")],
         ]

@@ -43,7 +43,9 @@ class SchedulerServiceTests(IsolatedAsyncioTestCase):
             return None
 
         with patch.object(scheduler_service, "scheduler", test_scheduler):
-            with patch.object(test_scheduler, "start", Mock(side_effect=start_once)) as start:
+            with patch.object(
+                test_scheduler, "start", Mock(side_effect=start_once)
+            ) as start:
                 scheduler_service.setup_scheduler(bot=object())
                 scheduler_service.setup_scheduler(bot=object())
 
@@ -75,8 +77,12 @@ class SchedulerServiceTests(IsolatedAsyncioTestCase):
             trigger = test_scheduler.get_job(job_id).trigger
             return trigger.get_next_fire_time(None, friday_noon_utc).astimezone(almaty)
 
-        self.assertEqual(next_fire("weekly_reset"), datetime(2026, 12, 13, 22, 0, tzinfo=almaty))
-        self.assertEqual(next_fire("expired_bans"), datetime(2026, 12, 12, 0, 0, tzinfo=almaty))
+        self.assertEqual(
+            next_fire("weekly_reset"), datetime(2026, 12, 13, 22, 0, tzinfo=almaty)
+        )
+        self.assertEqual(
+            next_fire("expired_bans"), datetime(2026, 12, 12, 0, 0, tzinfo=almaty)
+        )
 
     async def test_reminder_job_runs_when_advisory_lock_acquired(self) -> None:
         session = AsyncMock()
@@ -99,8 +105,12 @@ class SchedulerServiceTests(IsolatedAsyncioTestCase):
 
         process_reminders.assert_awaited_once_with(bot)
         self.assertEqual(session.execute.await_count, 2)
-        self.assertIn("pg_try_advisory_lock", str(session.execute.await_args_list[0].args[0]))
-        self.assertIn("pg_advisory_unlock", str(session.execute.await_args_list[1].args[0]))
+        self.assertIn(
+            "pg_try_advisory_lock", str(session.execute.await_args_list[0].args[0])
+        )
+        self.assertIn(
+            "pg_advisory_unlock", str(session.execute.await_args_list[1].args[0])
+        )
         counters = metrics.snapshot()["counters"]
         self.assertTrue(
             any(
@@ -164,7 +174,9 @@ class SchedulerServiceTests(IsolatedAsyncioTestCase):
             await scheduler_service.reminder_job(bot)
 
         self.assertEqual(session.execute.await_count, 2)
-        self.assertIn("pg_advisory_unlock", str(session.execute.await_args_list[1].args[0]))
+        self.assertIn(
+            "pg_advisory_unlock", str(session.execute.await_args_list[1].args[0])
+        )
         self.assertTrue(
             any("Reminder job failed" in message for message in logs.output),
             logs.output,

@@ -95,7 +95,12 @@ class RecentIssuesHandler(logging.Handler):
                 exc = record.exc_info[1]
                 message = f"{message} | {type(exc).__name__}: {exc}"
             self.records.append(
-                (datetime.fromtimestamp(record.created, tz=UTC), record.levelname, record.name, message)
+                (
+                    datetime.fromtimestamp(record.created, tz=UTC),
+                    record.levelname,
+                    record.name,
+                    message,
+                )
             )
         except Exception:
             self.handleError(record)
@@ -117,7 +122,9 @@ def format_recent_issues(limit: int = 10, *, max_message_length: int = 300) -> s
     return "\n\n".join(lines)
 
 
-def configure_logging(level: str, *, logger_levels: Mapping[str, str] | None = None) -> None:
+def configure_logging(
+    level: str, *, logger_levels: Mapping[str, str] | None = None
+) -> None:
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(JsonFormatter())
 
