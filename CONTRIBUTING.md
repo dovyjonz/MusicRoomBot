@@ -2,15 +2,8 @@
 
 ## Development
 
-Use the commands documented in `README.md`.
-
-Before opening a pull request, run:
-
-```bash
-uv run ruff check app tests
-uv run mypy app
-uv run python -m unittest discover -s tests
-```
+While working, run `./dev check`. Before opening a pull request, run `./dev full`
+(needs Docker). Other commands are in `README.md`.
 
 Model changes require an Alembic migration. Business logic belongs in
 `app/services/`; Telegram handlers should stay focused on interaction flow.

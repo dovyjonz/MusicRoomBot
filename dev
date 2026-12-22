@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Development commands. See AGENTS.md. Never reads .env: every setting is set here.
+set -uo pipefail
+cd "$(dirname "$0")" || exit 2
+
+export BOT_TOKEN=42:offline DATABASE_URL="" TIMEZONE=Asia/Almaty ACCESS_FORM_URL=""
+unset MUSICROOM_POSTGRES_TEST_DATABASE_URL "${!BOOTSTRAP_@}" 2>/dev/null
+PG=musicroom-dev-pg # Shared by all worktrees. Data is in memory; each run has its own databases.
+RUN=(uv run --quiet --frozen --extra dev)
+TMP=$(mktemp -d)
+DBS=()
+NAMES=()
+PIDS=()
+
+cleanup() {
+  for db in ${DBS[@]+"${DBS[@]}"}; do
+    docker exec "$PG" psql -U musicroom -qc "DROP DATABASE IF EXISTS $db WITH (FORCE)" >/dev/null 2>&1
+  done
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
+
+usage() {
+  cat <<'U'
+./dev check            Lint, types and unit tests. No Docker needed.
+./dev full             Everything: also the Postgres tests, migrations, lock files and a bot smoke run.
+./dev test PATTERN     Tests whose name contains PATTERN, e.g. swap_service or test_swap.SwapTests.test_x
+./dev bot [STEP...]    Talk to the bot offline with synthetic data. No steps: list the options.
+U
+}
+
+start_postgres() {
+  docker info >/dev/null 2>&1 || { echo "Docker is not running. Start OrbStack or Docker, then run this again." >&2; exit 1; }
+  docker start "$PG" >/dev/null 2>&1 ||
+    docker run -d --name "$PG" --tmpfs /var/lib/postgresql/data -p 127.0.0.1::5432 \
+      -e POSTGRES_USER=musicroom -e POSTGRES_PASSWORD=musicroom \
+      postgres:16-alpine -c fsync=off -c max_connections=300 >"$TMP/docker.log" 2>&1
+  for _ in $(seq 60); do
+    # -h: the image's setup phase listens only on the socket, and is not ready yet.
+    docker exec "$PG" pg_isready -q -h 127.0.0.1 -U musicroom 2>/dev/null && return
+    sleep 0.5
+  done
+  echo "Postgres container $PG did not become ready:" >&2
+  cat "$TMP/docker.log" >&2
+  exit 1
+}
+
+# new_db NAME: create a throwaway database and set DB_URL to it.
+new_db() {
+  local db="dev_$1_$$_$RANDOM" port
+  docker exec "$PG" psql -U musicroom -qc "CREATE DATABASE $db" || exit 1
+  DBS+=("$db")
+  port=$(docker port "$PG" 5432/tcp | head -1)
+  DB_URL="postgresql+asyncpg://musicroom:musicroom@127.0.0.1:${port##*:}/$db"
+}
+
+# A test that hangs (usually on a lock) prints where every thread is and fails.
+unittests() {
+  "${RUN[@]}" python -c 'import faulthandler, unittest
+faulthandler.dump_traceback_later(75, exit=True)
+unittest.main(module=None)' discover -s tests -t . -b "$@"
+}
+
+migrations() {
+  "${RUN[@]}" alembic upgrade head && "${RUN[@]}" alembic check && "${RUN[@]}" python -m app.healthcheck &&
+    { [ "$("${RUN[@]}" alembic heads | wc -l)" -eq 1 ] || { echo "More than one Alembic head: add a merge migration."; false; }; }
+}
+
+locks() {
+  uv lock --locked || return
+  uv export -q --frozen --no-dev --no-emit-project --no-header -o "$TMP/run.lock" >/dev/null || return
+  uv export -q --frozen --extra dev --no-emit-project --no-header -o "$TMP/dev.lock" >/dev/null || return
+  diff <(grep -v '^#' requirements.lock) "$TMP/run.lock" && diff <(grep -v '^#' requirements-dev.lock) "$TMP/dev.lock" ||
+    { echo "Lock exports are stale: see 'Dependency Locks' in README.md."; false; }
+}
+
+bot() {
+  "${RUN[@]}" python -m app.migrate >"$TMP/migrate.log" 2>&1 || { cat "$TMP/migrate.log"; return 1; }
+  "${RUN[@]}" python -m scripts.try_bot "$@"
+}
+
+# start NAME COMMAND...: run in parallel, output to a file.
+start() {
+  local name=$1
+  shift
+  "$@" >"$TMP/$name.log" 2>&1 &
+  NAMES+=("$name")
+  PIDS+=($!)
+}
+
+# Wait for every started step. Print one line, or the useful part of each failure.
+finish() {
+  local failed=0 i log
+  for i in "${!PIDS[@]}"; do
+    wait "${PIDS[$i]}" && continue
+    failed=1
+    log="$TMP/${NAMES[$i]}.log"
+    echo "== ${NAMES[$i]} failed"
+    if grep -q '^======' "$log"; then sed -n '/^======/,$p' "$log" | head -150; else tail -60 "$log"; fi
+  done
+  [ $failed = 0 ] && echo "OK in ${SECONDS}s: ${NAMES[*]}"
+  return $failed
+}
+
+command=${1:-help}
+[ $# -gt 0 ] && shift
+case $command in
+check | full)
+  "${RUN[@]}" true || exit 1 # Install once before the parallel steps.
+  start lint "${RUN[@]}" ruff check --quiet --output-format concise app tests scripts
+  start format "${RUN[@]}" ruff format --check app tests scripts
+  start types "${RUN[@]}" mypy app scripts
+  if [ "$command" = check ]; then
+    start tests unittests
+    finish || exit 1
+    echo "Postgres tests, migrations and the bot smoke run were not included: ./dev full"
+  else
+    start_postgres
+    start locks locks
+    # The slow part. The three patterns together match every test file.
+    for files in 'a-d' 'e-r' '!a-r'; do
+      new_db tests
+      MUSICROOM_POSTGRES_TEST_DATABASE_URL=$DB_URL start "tests[$files]" unittests -p "test_[$files]*.py"
+    done
+    new_db migrations
+    DATABASE_URL=$DB_URL start migrations migrations
+    new_db bot
+    DATABASE_URL=$DB_URL start bot bot --smoke
+    finish || exit 1
+  fi
+  ;;
+test)
+  [ $# = 1 ] || { usage; exit 2; }
+  start_postgres
+  new_db tests
+  pattern=${1#tests/}
+  export MUSICROOM_POSTGRES_TEST_DATABASE_URL=$DB_URL
+  start "$1" unittests -k "${pattern%.py}"
+  finish
+  ;;
+bot)
+  [ $# = 0 ] && exec "${RUN[@]}" python -m scripts.try_bot --help
+  start_postgres
+  new_db bot
+  DATABASE_URL=$DB_URL bot "$@"
+  ;;
+*) usage ;;
+esac

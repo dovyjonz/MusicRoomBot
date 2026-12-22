@@ -91,13 +91,6 @@ When a change touches state mutation, add service-level tests around the command
 function. Handler tests should verify delegation and rendered messages, not ORM
 write mechanics.
 
-For race-sensitive booking behavior and the reminder markers, use the opt-in
-Postgres tests (CI runs them against its Postgres service):
-
-```bash
-MUSICROOM_POSTGRES_TEST_DATABASE_URL=postgresql+asyncpg://user:pass@localhost:5432/musicroom_test \
-python -m unittest discover -s tests
-```
-
-The test creates a temporary schema and drops it afterward, but the database URL
-should still point at a disposable test database.
+For race-sensitive booking behavior and the reminder markers, use the Postgres
+tests. `./dev full` runs them all and `./dev test PATTERN` runs some of them, both
+against a disposable database.

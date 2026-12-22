@@ -150,7 +150,7 @@ Optional topic settings:
 3. For first-time setup, seed default data with `uv run python -m app.seed`.
 4. Start the bot with `uv run python -m app.bot.main`.
 
-For development dependencies, use `uv sync --frozen --extra dev`.
+To try the bot without a Telegram token or your own database, use `./dev bot`.
 
 ## Dependency Locks
 
@@ -199,18 +199,12 @@ Before publishing a fork or mirror:
 
 ## Checks
 
-- Install: `uv sync --frozen --extra dev`
-- Lint: `uv run ruff check app tests`
-- Types: `uv run mypy app`
-- Tests: `uv run python -m unittest discover -s tests`
-- Postgres-backed tests (booking concurrency, reminder markers): also set
-  `MUSICROOM_POSTGRES_TEST_DATABASE_URL` to a disposable database; without it they
-  are skipped
-- Migrations: `uv run alembic heads`
-- Migration smoke test: `uv run alembic upgrade head` against Postgres
+- While working: `./dev check` (lint, formatting, types, unit tests)
+- Before a pull request: `./dev full` (needs Docker; adds the Postgres-backed tests,
+  migrations, lock files and a bot smoke run)
+- Tests by name: `./dev test PATTERN`
+- Try the bot offline with synthetic data: `./dev bot`
 - Docker build: `docker build -t musicroom:ci .`
 
-CI runs these checks on push and pull requests with Python 3.13, including the
-Postgres-backed tests against a Postgres service. It also verifies the lockfile
-with `uv lock --locked`, applies migrations against Postgres, runs the
-healthcheck, and builds the Docker image.
+`.github/workflows/ci.yml` defines similar checks for push and pull requests, plus the
+Docker build, with Python 3.13.
