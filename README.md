@@ -163,8 +163,8 @@ After changing dependencies in `pyproject.toml`, refresh the lock files:
 
 ```bash
 uv lock
-uv export --frozen --no-dev --no-emit-project --output-file requirements.lock
-uv export --frozen --extra dev --no-emit-project --output-file requirements-dev.lock
+uv --cache-dir .uv-cache export --frozen --no-dev --no-emit-project --output-file requirements.lock
+uv --cache-dir .uv-cache export --frozen --extra dev --no-emit-project --output-file requirements-dev.lock
 ```
 
 ## Docker Run

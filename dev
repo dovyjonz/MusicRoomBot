@@ -66,11 +66,16 @@ migrations() {
     { [ "$("${RUN[@]}" alembic heads | wc -l)" -eq 1 ] || { echo "More than one Alembic head: add a merge migration."; false; }; }
 }
 
+# Same commands as CI and README.md: the exports record the command in their header.
 locks() {
   uv lock --locked || return
-  uv export -q --frozen --no-dev --no-emit-project --no-header -o "$TMP/run.lock" >/dev/null || return
-  uv export -q --frozen --extra dev --no-emit-project --no-header -o "$TMP/dev.lock" >/dev/null || return
-  diff <(grep -v '^#' requirements.lock) "$TMP/run.lock" && diff <(grep -v '^#' requirements-dev.lock) "$TMP/dev.lock" ||
+  mkdir "$TMP/locks" && cp pyproject.toml uv.lock "$TMP/locks" || return
+  (
+    cd "$TMP/locks" &&
+      uv --cache-dir .uv-cache export -q --frozen --no-dev --no-emit-project --output-file requirements.lock &&
+      uv --cache-dir .uv-cache export -q --frozen --extra dev --no-emit-project --output-file requirements-dev.lock
+  ) || return
+  diff requirements.lock "$TMP/locks/requirements.lock" && diff requirements-dev.lock "$TMP/locks/requirements-dev.lock" ||
     { echo "Lock exports are stale: see 'Dependency Locks' in README.md."; false; }
 }
 
